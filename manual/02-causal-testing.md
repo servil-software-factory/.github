@@ -62,7 +62,17 @@ Not every valid commit changes observable behavior on an existing API. Forcing a
 | **`perf`** (pure optimization: identical outputs, faster execution or fewer calls) | Existing and new output tests stay **GREEN** on `BASE`. | **Arithmetic work/dispatch counter** (e.g., compression/kernel/allocation count test that fails RED on `BASE` and passes GREEN on `HEAD`) **and/or** native A/B timing check (`bench-hashes` / `tare`). |
 | **`refactor` / `docs` / `tools`** (deletion, internal cleanup, comments, non-shipped scripts) | Behavioral tests stay **GREEN** on both `BASE` and `HEAD`. | Existing suite stays green; if retiring/hiding an API, include a `compile_fail` doctest (which **is** strictly RED on `BASE` → GREEN on `HEAD`!); for tools, include planted-fault controls. |
 
-**Rule for agents:** Never write a meaningless or circular test just to turn `BASE` red. If your commit truly is `refactor` or `perf`, declare that honestly — and if it's a `fix` or `behavior` change, **always write the failing witness test first (real TDD)** before writing the fix!
+**Rule for agents:** Never write a meaningless or circular test just to turn `BASE` red. If your commit truly is `refactor` or `perf`, declare that honestly — and if it's a `fix` or `behavior` change, **always write the failing witness test first (real TDD), testing through the public API rather than new private `#[cfg(test)]` helpers wherever possible** so `BASE + test_diff` compiles cleanly and delivers a pure semantic `RED → GREEN` witness rather than a compile error. *(Empirical 24-commit back-test on `BLAKE3-Servil`, Nov 28, 2026: median 7.8 s/commit; 9/24 pure `RED → GREEN` witnesses and 9/24 compile-gated on `BASE` — several of which were real bug fixes whose test called a newly added private helper instead of the public API.)*
+
+---
+
+## Test-Suite Minimization & Pruning (Making Tests Smaller and Faster)
+
+Causal Testing also helps keep test suites lean and fast (especially under slow emulators like Intel SDE or QEMU):
+
+1. **Per-commit pruning:** When a commit adds several new tests and Causal Testing shows only a subset flip `RED → GREEN` on `BASE` while the rest were already green and add no boundary or fault coverage, drop the redundant additions before landing.
+2. **Periodic suite pruning (`cargo causal --prune`):** Rank the slowest 10% of existing tests by **unique branches covered (`cargo-llvm-cov` per-test matrix) + unique planted faults killed**. Any slow test whose branch coverage is a strict subset of faster tests and that guards zero unique boundaries or fault classes (e.g., brute-force loops duplicating targeted boundary tests) is a candidate to shrink or delete.
+3. **The guardrail:** Never delete an *old* regression test merely because it stays green on *today's* commit — a regression test for a past bug is *supposed* to stay green forever; its counterfactual is the historical bug or planted fault it guards, not today's diff.
 
 ---
 
@@ -131,6 +141,7 @@ cargo causal --mode refactor  # verify tests stay green + optional compile_fail 
 
 # Optional flags:
 cargo causal --coverage       # run cargo-llvm-cov on HEAD and check every changed code line executed
+cargo causal --prune          # rank slowest tests by unique branch coverage + planted-fault kills
 cargo causal --json           # machine-readable JSON verdict for CI / land.py / agent harnesses
 cargo causal --runner nextest # default if cargo-nextest is installed, else cargo test
 ```
