@@ -42,7 +42,6 @@ Projects actively running our Factory practices, gates, security reporting, and 
 Public repositories that exist to test, benchmark, and verify our projects. They are public so skeptical users can audit our methodology and raw results — not supported end-user products (best-effort fixes, no security support commitment):
 
 - **[`servil-software-factory/bench-hashes`](https://github.com/servil-software-factory/bench-hashes)** — Cross-machine hash benchmarking suite and published performance maps used to verify BLAKE3-Servil's speed claims and run A/B regression checks.
-- **[`servil-software-factory/mac-runner`](https://github.com/servil-software-factory/mac-runner)** — Public job queue and verdict archive for our dedicated Apple Silicon test and timing machines.
 
 ### Experimental Projects (Not Supported)
 
