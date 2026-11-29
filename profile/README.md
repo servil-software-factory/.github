@@ -28,7 +28,7 @@ Software called *servil* exists for one purpose: to serve the person running it 
 
 We reserve Official status — our full commitment to long-term bug and security support — for projects that have reached **`1.0`** and satisfy every standard in this document. We are publishing this standard now so users can inspect our practices, follow our work toward `1.0`, and hold us to it.
 
-### Pre-1.0 Candidate (Path to Official)
+### Pre-1.0 Candidates (Path to Official)
 
 Projects actively running our Factory practices, gates, security reporting, and reproducible releases while APIs and supply-chain hardening finish ahead of `1.0`:
 
@@ -36,6 +36,7 @@ Projects actively running our Factory practices, gates, security reporting, and 
 |---|---|---|---|---|
 | **BLAKE3-Servil** | [`servil-software-factory/BLAKE3`](https://github.com/servil-software-factory/BLAKE3) | `blake3-servil-core`, `blake3-servil`, `blake3-servil-version` | `0.12.0` (pre-1.0) | First candidate for Official status at `1.0`. It is where the practices below come from, and it runs most of them today: `SECURITY.md`, `QUALITY.md`, mechanical landing gates, **Causal Testing** (fast red→green split checks + cross-family semantic fault planting), machine-checked kernel proofs, reproducible releases, public after-action reports, hash-pinned CI inputs, **zero third-party runtime dependencies in shipped library crates** and **zero C compiler build dependency (`global_asm!`, `#487`)**, `cargo-deny`/`cargo-vet` gating with explicit `agent-safe-to-deploy`/`agent-safe-to-run` criteria (`#479`), cross-family landing review on shipped code (Rule 2), and the `#499` stateful-type & defense-in-depth rollout (validated by a 12-run blinded before/after GPT Astra audit that cut findings **82.7%**, `168 → 29`, with `0` memory-safety findings and `76 → 0` across Tree, Batch, and concurrent `Pipeline`). Pre-1.0 APIs may still change between minor versions. |
 | **b3sum** | [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum) | `b3sums` (`b3sum` CLI) & reproducible static Linux binaries | `0.12.0` next (pre-1.0) | Split out of `BLAKE3` into its own repository so the CLI and libraries evolve and release cleanly; depends on `blake3-servil` and ships reproducible static musl Linux binaries alongside crates.io releases. |
+| **git-bolt** | [`servil-software-factory/git-bolt`](https://github.com/servil-software-factory/git-bolt) | `git-bolt` (`git bolt` CLI) | `0.5.0` (pre-1.0) | Transparent 256-bit BLAKE3 integrity overlay for stock Git commits (`unsafe_code = "forbid"`, single runtime dependency `blake3-servil-core`). Currently adopting the full Factory QA bar (Causal Testing, planted-fault controls, hash-pinned CI, dependency policy, cross-family reviews, and reproducible releases) ahead of `1.0`. |
 
 ### Infrastructure
 
@@ -51,7 +52,6 @@ Research prototypes, libraries, and tools under exploration. **We do not commit 
 |---|---|---|---|
 | **Signet** | [`servil-software-factory/signet`](https://github.com/servil-software-factory/signet) | Rust & `#![no_std]` WASM implementation of BLINCS (`BLINCS-128-7x5`) stateless post-quantum signatures on BLAKE3 | Pre-1.0 experimental. |
 | **BLINCS** | [`servil-software-factory/blincs`](https://github.com/servil-software-factory/blincs) | BLINCS-128-7x5 (U-FORS) stateless hash-based signature spec, teaching Rust reference, Lean 4 proofs, and security reductions paper | Experimental specification & proofs. |
-| **git-bolt** | [`servil-software-factory/git-bolt`](https://github.com/servil-software-factory/git-bolt) | BLAKE3 integrity overlay and pure-BLAKE3 repository format for Git | Pre-1.0 experimental. |
 | **git-signet** | [`servil-software-factory/git-signet`](https://github.com/servil-software-factory/git-signet) | Invisible BLAKE3 tree/history binding and optional self-authenticating BLINCS signet IDs for Git | Pre-1.0 experimental. |
 | **hashset** | [`servil-software-factory/hashset`](https://github.com/servil-software-factory/hashset) | Compact, canonical, permissionlessly extensible multi-hash string format (English + Lean 4 specs and Python reference) | Experimental format & reference. |
 | **blake3-servil-c** | [`servil-software-factory/blake3-servil-c`](https://github.com/servil-software-factory/blake3-servil-c) | C API (`b3.h`) wrapper over `blake3-servil` | Split out of `BLAKE3` as an unsupported experimental/deprecated binding so the core Rust repository carries no unused C FFI surface. |
