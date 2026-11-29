@@ -49,11 +49,11 @@ Research prototypes, libraries, and tools under exploration. **We do not commit 
 
 | Project | Repository | What it is | Notes |
 |---|---|---|---|
-| **Signet** | [`jasonhadler25/signet`](https://github.com/jasonhadler25/signet) | Rust & `#![no_std]` WASM implementation of BLINCS (`BLINCS-128-7x5`) stateless post-quantum signatures on BLAKE3 | Pre-1.0 experimental. |
-| **BLINCS** | [`jasonhadler25/blincs`](https://github.com/jasonhadler25/blincs) | BLINCS-128-7x5 (U-FORS) stateless hash-based signature spec, teaching Rust reference, Lean 4 proofs, and security reductions paper | Experimental specification & proofs. |
-| **git-bolt** | [`jasonhadler25/git-bolt`](https://github.com/jasonhadler25/git-bolt) | BLAKE3 integrity overlay and pure-BLAKE3 repository format for Git | Pre-1.0 experimental. |
-| **git-signet** | [`jasonhadler25/git-signet`](https://github.com/jasonhadler25/git-signet) | Invisible BLAKE3 tree/history binding and optional self-authenticating BLINCS signet IDs for Git | Pre-1.0 experimental. |
-| **hashset** | [`jasonhadler25/hashset`](https://github.com/jasonhadler25/hashset) | Compact, canonical, permissionlessly extensible multi-hash string format (English + Lean 4 specs and Python reference) | Experimental format & reference. |
+| **Signet** | [`servil-software-factory/signet`](https://github.com/servil-software-factory/signet) | Rust & `#![no_std]` WASM implementation of BLINCS (`BLINCS-128-7x5`) stateless post-quantum signatures on BLAKE3 | Pre-1.0 experimental. |
+| **BLINCS** | [`servil-software-factory/blincs`](https://github.com/servil-software-factory/blincs) | BLINCS-128-7x5 (U-FORS) stateless hash-based signature spec, teaching Rust reference, Lean 4 proofs, and security reductions paper | Experimental specification & proofs. |
+| **git-bolt** | [`servil-software-factory/git-bolt`](https://github.com/servil-software-factory/git-bolt) | BLAKE3 integrity overlay and pure-BLAKE3 repository format for Git | Pre-1.0 experimental. |
+| **git-signet** | [`servil-software-factory/git-signet`](https://github.com/servil-software-factory/git-signet) | Invisible BLAKE3 tree/history binding and optional self-authenticating BLINCS signet IDs for Git | Pre-1.0 experimental. |
+| **hashset** | [`servil-software-factory/hashset`](https://github.com/servil-software-factory/hashset) | Compact, canonical, permissionlessly extensible multi-hash string format (English + Lean 4 specs and Python reference) | Experimental format & reference. |
 | **blake3-servil-c** | [`servil-software-factory/blake3-servil-c`](https://github.com/servil-software-factory/blake3-servil-c) | C API (`b3.h`) wrapper over `blake3-servil` | Split out of `BLAKE3` as an unsupported experimental/deprecated binding so the core Rust repository carries no unused C FFI surface. |
 | **Sigil** | [`johnservil/sigil`](https://github.com/johnservil/sigil) | Compact multi-script glyph encoding (`sigilcode`) for hashes and bytes | `0.2.0` (hex-prefixed) is released on trial to fix 0.1's Unicode 15.1 Cham line-break flaw. Experimental standalone format/CLI (no longer shipped in `b3sums`). |
 | **Ode** | [`samshackleton-tech/ode`](https://github.com/samshackleton-tech/ode) | Research prototype for proof-carrying native code (binary + short contract + machine-checkable proof) | Early research prototype. |
