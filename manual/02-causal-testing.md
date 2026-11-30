@@ -100,7 +100,7 @@ When authoring a commit as an AI agent:
 1. **Before writing the fix (TDD):** Write the smallest test that reproduces the bug, enforces the new contract, or verifies the API retirement (`compile_fail`). Run it on `BASE` and watch it fail (**RED**).
 2. **Check the 5 blind-spot rules:** Verify boundaries, independent oracle, negative/fail-stop path, positive control, and dispatch/work counters where relevant.
 3. **Implement the minimal fix** (Chapter 1: simplify/delete first, unwriteable invalid states).
-4. **Run the deterministic causal check** (`tools/causal_check.py --base origin/next` — or `cargo causal` once extracted):
+4. **Run the deterministic causal check** ([`cargo-causal`](https://github.com/servil-software-factory/cargo-causal) `--base origin/next`, or `tools/causal_check.py` where not yet migrated):
    - Confirm the changed tests fail on `origin/next` (for `fix`/`behavior`) and flip green on `HEAD`.
    - Confirm full fast suites pass cleanly (`nextest`, `clippy`, `fmt`, doctests).
 5. **Run 1-round cross-family Rule 2 review** (`review-landing`): the reviewer plants 3–5 semantic faults and checks whether the tests kill them. Hold landing **only** for wrong result, UB/memory unsafety, crash/panic, hang/deadlock, or a real slowdown (>2%).
@@ -120,11 +120,9 @@ Causal Testing replaces *blind automated mutation testing* — it does **not** r
 
 ---
 
-## Reusable Tool Plan: `cargo-causal`
+## Reusable Tool: [`cargo-causal`](https://github.com/servil-software-factory/cargo-causal)
 
-To let any Rust project (and any human or AI coding agent) adopt Causal Testing without writing repo-specific scripts, we are designing a standalone Cargo subcommand: **`cargo-causal`** (planned under `servil-software-factory/cargo-causal`, Experimental until proven across multiple repos).
-
-We prototype the core algorithm first inside `BLAKE3-Servil` (`tools/causal_check.py`) to battle-test every Rust edge case on real commits, then extract the clean, zero-bloat Rust binary (`cargo-causal`).
+To let any Rust project (and any human or AI coding agent) adopt Causal Testing without writing repo-specific scripts, we maintain the standalone zero-dependency Rust Cargo subcommand **[`servil-software-factory/cargo-causal`](https://github.com/servil-software-factory/cargo-causal)** (`#![forbid(unsafe_code)]`, Rust edition 2024, Experimental pre-1.0).
 
 ### Core CLI Interface
 
@@ -135,44 +133,39 @@ cargo causal --base origin/next
 
 # Explicit commit classification (or auto-inferred from git trailer `Causal-Mode:`):
 cargo causal --mode fix       # strict RED (runtime failure or compile_fail) -> GREEN
-cargo causal --mode api       # new public API: verify diff line coverage + warn that compile error != semantic kill
-cargo causal --mode perf      # verify tests stay green + require work-count witness or --bench hook
-cargo causal --mode refactor  # verify tests stay green + optional compile_fail retirement witness
+cargo causal --mode api       # new public API: allows compile error on BASE -> GREEN on HEAD
+cargo causal --mode perf      # allows no test diff, or verifies tests stay green
+cargo causal --mode refactor  # allows no test diff, or verifies compile_fail retirement witness
 
-# Optional flags:
-cargo causal --coverage       # run cargo-llvm-cov on HEAD and check every changed code line executed
-cargo causal --prune          # rank slowest tests by unique branch coverage + planted-fault kills
-cargo causal --json           # machine-readable JSON verdict for CI / land.py / agent harnesses
-cargo causal --runner nextest # default if cargo-nextest is installed, else cargo test
+# CI & runner options:
+cargo causal --json                # machine-readable JSON verdict for CI / landing gates
+cargo causal --github-step-summary # append Markdown summary table to $GITHUB_STEP_SUMMARY
+cargo causal --summary-file PATH   # append Markdown summary table to PATH
+cargo causal --runner nextest      # auto-detects cargo-nextest, falls back to cargo test
+cargo causal --locked              # pass --locked to cargo test / cargo nextest
 ```
 
-### Architecture (5 Small, Clean Modules)
+### Architecture (Small, Zero-Dependency Modules)
 
 1. **`git_split` (Rust-Aware Diff Splitter):**
-   - Runs `git diff -U0 BASE..HEAD` and parses unified diff hunks.
-   - Classifies each hunk as **test** vs **code**:
+   - Runs `git diff -U1 BASE..HEAD` and parses context-anchored unified diff hunks (applied with normal `git apply`).
+   - Classifies each hunk as **test** vs **code** (classifying `-` lines against `BASE` and `+` lines against `HEAD`):
      - Whole test files: `tests/**`, `benches/**`, `**/tests/**`.
-     - Inside `src/**`: uses a tiny, exact Rust lexer/brace-tracker (or `syn` AST span lookup) to identify items annotated with `#[cfg(test)]`, `#[test]`, `#[cfg_attr(..., test)]`, and doc-comment code fences (`/// ```compile_fail`, `/// ```rust`, etc.).
-   - Emits two clean patches (`test.patch` and `code.patch`) and extracts the exact list of **added/modified test function names** (`fn test_foo`) and **modified doctest file/line targets**!
-   - *Design invariant:* If a hunk straddles test and non-test code cleanly, split at item boundaries; if a hunk mixes `#[cfg(test)]` hooks into a production function (e.g. a `#[cfg(test)]` counter increment), treat the hook cleanly as `code` so `BASE + test_diff` still compiles whenever possible.
+     - Inside `src/**`: uses a comment/string/raw-string-aware Rust brace tracker to identify items annotated with `#[cfg(test)]`, `#[test]`, `#[cfg_attr(..., test)]`, and `///` / `//!` doc-comment code fences (`compile_fail` and doc examples).
+   - Emits `test.patch`, extracts exact `#[test]` function names (ignoring non-test helper `fn` items inside `#[cfg(test)]` modules), and groups affected tests/doctests by nearest enclosing `Cargo.toml` so both Cargo workspaces and multi-manifest repos work cleanly.
 2. **`worktree` (Zero-Dirt Isolated Scratch Execution):**
-   - Creates a temporary detached `git worktree` at `BASE`, reuses `CARGO_TARGET_DIR` (or a dedicated `target/causal` dir so incremental compilation takes ~1–3 seconds!), applies `test.patch` via `git apply`, and always cleans up the worktree in `Drop` / signal handlers.
+   - Creates a temporary detached `git worktree` at `BASE`, isolates `base` and `head` Cargo target directories under `target/causal` to prevent stale test-binary collisions, applies `test.patch` via `git apply`, and cleans up via RAII `Drop`.
 3. **`selector` (Fast Targeted Test Runner):**
-   - Builds a minimal filter for ONLY the changed/added tests:
-     - With `cargo-nextest`: `-E 'test(=foo) | test(=bar)'` (automatically handles workspaces/packages via `-p <pkg>`).
-     - With `cargo test`: exact test names + `--doc` when doc fences changed.
-   - Runs the targeted filter on `BASE + test.patch` (expecting **non-zero exit with at least one test failure**, distinguishing *compile failure* vs *test assertion failure*!), then runs the exact same filter on `HEAD` (expecting **exit 0 with `>= 1` test executed and passed**).
-4. **`coverage` (Optional Diff-Coverage Verifier):**
-   - For `--mode api` or `--coverage`: invokes `cargo llvm-cov --json` on the targeted/full test run and maps executed line counts onto `code.patch`'s added/modified executable lines, reporting any untouched code lines cleanly (without any checked-in allowlists!).
-5. **`verdict` (Human + Agent + CI Reporter + Self-Test Controls):**
-   - Outputs a crisp 5-line summary (mode, changed tests run, RED witness on `BASE`, GREEN confirmation on `HEAD`, wall time) plus `--json` for mechanical landing gates (`tools/land.py` / GitHub Actions).
-   - Ships with **planted-fault self-tests** proving `cargo-causal` itself rejects: (a) a bug fix whose new test already passes on `BASE`, (b) a test with `#[ignore]` or 0 tests matched, (c) a compile-only failure misclassified as a semantic kill in `--mode fix`, and (d) a broken fix that stays RED on `HEAD`.
+   - Runs only the changed/added tests using exact leaf matching (`test(/(^|::)name$/)` with `cargo nextest`, or `--list` + `--exact` with `cargo test`, plus `--doc` when doc fences changed), with Unix process-group timeout reaping.
+   - Strictly separates `RUNTIME_FAIL`, `PASSED`, `COMPILE_ERROR`, `NO_TESTS_MATCHED`, `INFRA_ERROR`, and `TIMEOUT` so 0-test runner errors can never masquerade as a semantic RED witness.
+4. **`verdict` (Human + Agent + CI Reporter + Self-Test Controls):**
+   - Outputs human, `--json`, and Markdown (`--github-step-summary` / `--summary-file`) verdicts, backed by 11 end-to-end self-test scenarios and 5 planted-fault controls (`tools/controls.py`).
 
 ### Milestones for `cargo-causal`
 
-1. **M0 (Now — in `BLAKE3-Servil`):** Implement `tools/causal_check.py` (~150 lines of stdlib Python) + `tools/test_causal_check.py` (planted-fault controls), retire `tools/mutants/` (`-5,225` lines), and validate on `BLAKE3#375`, `#494`, and `0.12.0` landings.
-2. **M1 (Extract standalone crate):** Create `servil-software-factory/cargo-causal` (pure Rust, minimal dependencies, exact Rust item/span splitter for `#[cfg(test)]` & doctests, workspace-aware `nextest`/`cargo test` support, `--json` output, GitHub Actions reusable workflow).
-3. **M2 (Dogfood across Servil repos):** Run `cargo-causal` in `BLAKE3-Servil`, `b3sum`, and `sigil`, measure false-positive rate and wall-clock time across 50+ real commits, publish benchmarks & case study, and release `cargo-causal 0.1.0` on crates.io!
+1. **M0 (Done):** Validated `tools/causal_check.py` on `BLAKE3-Servil`, retired `tools/mutants/` (`-5,225` lines), and shipped `0.12.0`.
+2. **M1 & M2 (Done):** Built and shipped zero-dependency Rust [`servil-software-factory/cargo-causal`](https://github.com/servil-software-factory/cargo-causal) with multi-manifest sub-crate grouping, `-U1` context anchoring, exact `#[test]` extraction, `nextest`/`cargo test` support, `--json` / `--github-step-summary`, reproducible `.crate` packaging, 11 E2E self-tests, and 5 planted-fault controls; dogfooded across `BLAKE3`, `git-bolt`, and `jj-bolt`.
+3. **M3 (In progress):** Replace remaining per-repo Python prototypes (`tools/causal_check.py`) with `cargo-causal` across `servil-software-factory` repos, add optional `--coverage` / `--prune` support, and cut `cargo-causal 0.1.0` when ready.
 
 ---
 
