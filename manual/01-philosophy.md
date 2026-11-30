@@ -31,4 +31,17 @@ Read this chapter at the start of every session and after compaction. Whenever y
 
 ---
 
+## Formal verification: prove what we can — and get the *spec* right
+
+We try to make machine-checked proofs (Lean 4, and Z3 for machine code) of whatever we can: canonical encodings, parsers, verifiers, protocol state machines, arithmetic kernels. A proof, however, never links code to reality directly. It links **code to a spec** — and the value of the whole exercise stands or falls with that spec. Writing the spec is the important, underappreciated, and tricky part:
+
+1. **The spec comes first and stands alone.** It is a short, human-readable, normative document (like `git-bolt`'s `SPEC.md`) stating the user-visible guarantee in the vocabulary of the problem — files, commits, digests, messages — not in the vocabulary of the implementation. A reader who has never seen the code must be able to say what would count as a violation.
+2. **Never prove a transliteration.** If the Lean model is a line-by-line translation of the Rust, the proof shows the code matches itself and catches nothing. The spec is derived independently: from the protocol or paper, from first principles, and from test vectors produced by a second implementation. Where two independent implementations exist (for example Rust and Go), the spec is what they are both checked against.
+3. **State assumptions explicitly.** Every proof lists what it takes as given — for example, collision resistance of the hash function, or correctness of a compression kernel proved separately in Z3. An unstated assumption is a hole a reader cannot see; a stated one is a boundary a reader can judge.
+4. **Prove the boundary cases, not the happy path.** The properties that matter live at the edges the tests historically miss: empty and body-less inputs, unmatched or duplicate headers, shallow/truncated histories, substituted pins. If the spec is silent on an edge, the proof is silent too — spec gaps, not proof gaps, are where verified systems fail.
+5. **Keep the proved model from drifting.** Differential conformance tests run the shipped code against the spec's model and vectors on every change. A proof about yesterday's model is a claim about yesterday's code.
+6. **Say plainly what is not proved.** Every verification effort names its remainder: the I/O shell, the host program's behavior, the compiler, the hardware. The proof narrows what a user must rely on; it never eliminates reliance.
+
+---
+
 *Next chapters:* [Chapter 2: Causal Testing (`02-causal-testing.md`)](02-causal-testing.md) · [Values, tiers, and Official standards (`profile/README.md`)](../profile/README.md) · [Procedures & gates (`BLAKE3/CONTRIBUTING.md`)](https://github.com/servil-software-factory/BLAKE3/blob/next/CONTRIBUTING.md) · [Quality engineering (`BLAKE3/docs/quality-manual.md`)](https://github.com/servil-software-factory/BLAKE3/blob/next/docs/quality-manual.md) · [Benchmarking methodology (`bench-hashes/METHODOLOGY.md`)](https://github.com/servil-software-factory/bench-hashes/blob/next/METHODOLOGY.md)
