@@ -16,7 +16,14 @@ Software called *servil* exists for one purpose: to serve the person running it 
 2. **Reliability by construction, not by hope.** Make invalid states unrepresentable in the type system, keep critical invariant checks active in release builds, fail closed rather than returning a wrong answer, prove critical kernels mechanically, and verify causality between code and tests with **Causal Testing** and handcrafted planted-fault controls.
 3. **Radical honesty.** Say plainly what our checks cover *and* what remains outside them. Disclose openly that our code is written primarily by AI agents under human direction and release approval, and never imply an independent human security audit where none has been done. Never hide a slowdown. When a serious bug gets past us, publish a frank after-action report explaining what broke and what structural check stops it from happening again.
 4. **Evidence over claims.** Gate every commit mechanically on its exact SHA, never by memory. Measure performance on quiet, dedicated native hardware, with fresh link layouts and every cell judged at once; a virtual machine's timing is best effort and never decides a landing or a release. Calibrate our AI security auditors by measuring their actual recall on real bugs of ours before relying on them on a release.
-5. **Clear boundaries.** Support only the platforms we actually build and test natively on our own hardware, and refuse unsupported targets clearly. Tell users plainly which software we are fully committed to supporting (**Official**, starting at `1.0`), which repositories exist to verify it (**Infrastructure**), and which are unfinished experiments (**Experimental**).
+5. **Clear boundaries.** Classify every supported platform into **Tier 1 (Proved & Native-Tuned)** or **Tier 2 (Proved & Emulated-Tested, Best-Effort Speed)** — holding both tiers to the exact same formal-proof, testing, and audit bar while stating plainly where native hardware tuning applies — and refuse unlisted targets clearly at build time. Tell users plainly which software we are fully committed to supporting (**Official**, starting at `1.0`), which repositories exist to verify it (**Infrastructure**), and which are unfinished experiments (**Experimental**).
+
+### Platform Support Tiers
+
+| Tier | Correctness & Assurance Bar | Performance Plan | Honest Boundary |
+|---|---|---|---|
+| **Tier 1 — Proved & Native-Tuned** | Machine-checked formal proofs of assembly kernels, native hardware test suites, Causal Testing, cross-family reviews & audits, reproducible releases. | Tuned and A/B regression-gated on quiet, dedicated native hardware (`bench-hashes`, `cells` gate). | Covers the native CPUs in our fleet (currently x86-64 Linux and AArch64 Linux/macOS, plus bare-metal `*-unknown-none` sharing those exact kernels). |
+| **Tier 2 — Proved & Emulated-Tested, Best-Effort Speed** | **Identical to Tier 1:** machine-checked formal proofs of every assembly kernel, instruction-model cross-checks against the official ISA reference simulator (e.g., Sail) and QEMU, full emulated test suites, Causal Testing, and independent cross-family audits. | **Best-effort speed:** clean, simple, register-resident assembly designed from the ISA specification; no native timing claims and no `cells` gate. | Without dedicated physical metal, we cannot independently catch silicon-specific errata, microarchitectural stalls, or real-board kernel quirks; those rely on hardware reports from users. |
 
 ---
 
@@ -76,7 +83,7 @@ Our engineering standards — stateful types, simplicity and deletion, Causal Te
 
 ### For Official (`1.0+`) projects, we promise:
 1. **Active bug & security response for the latest release:** private vulnerability reporting via GitHub Security Advisories (`SECURITY.md`), fixes for confirmed vulnerabilities, public advisories, crate yanks where unsafe, and frank public after-action reports for serious released defects.
-2. **Verifiable releases:** every official artifact corresponds byte-for-byte to an immutable `vX.Y.Z+<commit>` tag that anyone can rebuild and verify.
+2. **Verifiable releases:** every official artifact corresponds byte-for-byte to an immutable digest-bound tag (`vX.Y.Z+blake3-<64-hex>`, enforced organization-wide by our `git-bolt-digest-bound-tags` ruleset) that anyone can rebuild and verify.
 3. **Honest boundaries:** `QUALITY.md` states what our checks cover *and* what they do not, including supported platforms, whether any human security audit has occurred, and any known slowdowns in `CHANGELOG.md`.
 4. **Semver discipline:** no breaking API changes within a `1.x` major version; every user-visible change documented in `CHANGELOG.md`.
 5. **No silent abandonment:** if an Official project is ever retired or demoted, we will mark it plainly in its README, release notes, and package registry.
