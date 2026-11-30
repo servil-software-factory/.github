@@ -1,0 +1,88 @@
+name: git-bolt
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-commits:
+    name: git-bolt (strict BLAKE3 commitments)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GIT_BOLT_REPO: https://github.com/servil-software-factory/git-bolt.git
+      GIT_BOLT_SHA: 55da89fe6017a579be458731a0d30c1fa3825705
+      PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Checkout PR repository (full history for root-to-tip ancestry check)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: stable
+
+      - name: Build hash-pinned git-bolt verifier
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/git-bolt-verifier
+          git init --quiet /tmp/git-bolt-verifier
+          git -C /tmp/git-bolt-verifier fetch --quiet --depth=1 "$GIT_BOLT_REPO" "$GIT_BOLT_SHA"
+          git -C /tmp/git-bolt-verifier checkout --quiet --detach FETCH_HEAD
+          got=$(git -C /tmp/git-bolt-verifier rev-parse HEAD)
+          if [ "$got" != "$GIT_BOLT_SHA" ]; then
+            echo "::error::git-bolt checkout SHA mismatch: got $got, expected $GIT_BOLT_SHA"
+            exit 1
+          fi
+          cargo build --release --locked --manifest-path /tmp/git-bolt-verifier/Cargo.toml
+          echo "/tmp/git-bolt-verifier/target/release" >> "$GITHUB_PATH"
+
+      - name: Verify every commit in PR carries valid git-bolt BLAKE3 commitments
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Ensure both PR base and head commit objects are reachable even if merge ref wasn't checked out.
+          if ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --quiet origin "$PR_BASE_SHA"
+          fi
+          if ! git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
+            git fetch --quiet origin "refs/pull/${PR_NUMBER}/head"
+          fi
+
+          commits=$(git rev-list --reverse "${PR_BASE_SHA}..${PR_HEAD_SHA}")
+          if [ -z "$commits" ]; then
+            echo "::error::No commits found in range ${PR_BASE_SHA}..${PR_HEAD_SHA}"
+            exit 1
+          fi
+
+          failed=0
+          count=0
+          for sha in $commits; do
+            count=$((count + 1))
+            echo "=== Checking commit $count: $sha ==="
+            if ! git-bolt check "$sha" --strict --no-shallow; then
+              echo "::error::Commit $sha failed strict git-bolt verification."
+              failed=$((failed + 1))
+            fi
+          done
+
+          if [ "$failed" -ne 0 ]; then
+            echo ""
+            echo "FAILED: $failed of $count commit(s) lack valid git-bolt BLAKE3 commitments."
+            echo "Remediation:"
+            echo "  1. Install git-bolt (https://github.com/servil-software-factory/git-bolt) with Git 2.56+"
+            echo "  2. Run: git bolt enable --local"
+            echo "  3. Re-stamp your PR commits: git rebase --force-rebase $PR_BASE_SHA"
+            echo "  4. Force-push your PR branch."
+            exit 1
+          fi
+
+          echo "PASS: all $count commit(s) in ${PR_BASE_SHA}..${PR_HEAD_SHA} passed strict git-bolt verification."
