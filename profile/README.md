@@ -81,6 +81,14 @@ Our engineering standards — stateful types, simplicity and deletion, Causal Te
 
 ## What We Promise Users — and What We Do Not
 
+### How we announce every Servil Software Factory release
+
+These three standards apply to every public release announcement (GitHub Release + X + Bluesky) across Servil Software Factory repositories:
+
+1. **Include a benchmark chart image.** Native-hardware results measured with reproducible methodology (median of interleaved rounds), with links to the benchmark script, the raw results, and the published `bench-hashes` maps. *Scope notes:* this applies to releases of runnable software with measurable performance. An urgent security fix or yank is announced immediately and the chart follows as a follow-up post rather than delaying the safety notice; a release with no performance-relevant change may reuse the current chart with its date and versions named; a non-performance artifact (a specification, paper, or format) uses an equally concrete visual (worked example or diagram) or states in one sentence why no chart applies.
+2. **Include the digest-bound-tag URL.** Link the full GitHub URL containing the release's digest-bound tag itself (for example `https://github.com/servil-software-factory/b3sum/releases/tag/v0.12.0%2Bblake3-<64-hex>`), never just the bare version number, so the link a reader clicks carries the 256-bit BLAKE3 commit identity.
+3. **Run an independent language-editing pass.** Announcement copy is drafted, then reviewed by a fresh-context editor (a different model family than the drafter, given no insider context) for first-reader clarity: ambiguous phrasing, unexplained jargon, and platform character limits are checked before posting. *Scope note:* an urgent safety advisory goes out immediately in plain factual form, with the editing pass applied to its follow-up summary.
+
 ### For Official (`1.0+`) projects, we promise:
 1. **Active bug & security response for the latest release:** private vulnerability reporting via GitHub Security Advisories (`SECURITY.md`), fixes for confirmed vulnerabilities, public advisories, crate yanks where unsafe, and frank public after-action reports for serious released defects.
 2. **Verifiable releases:** every official artifact corresponds byte-for-byte to an immutable digest-bound tag (`vX.Y.Z+blake3-<64-hex>`, enforced organization-wide by our `git-bolt-digest-bound-tags` ruleset) that anyone can rebuild and verify.
