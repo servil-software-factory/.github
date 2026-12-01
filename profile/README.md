@@ -41,9 +41,11 @@ Software called *servil* exists for one purpose: to serve the person running it 
 
 ### Official (Supported) Projects
 
-**None yet.**
+We reserve Official status — our full commitment to long-term bug and security support — for projects that have reached **`1.0`** and satisfy every standard in this document.
 
-We reserve Official status — our full commitment to long-term bug and security support — for projects that have reached **`1.0`** and satisfy every standard in this document. We are publishing this standard now so users can inspect our practices, follow our work toward `1.0`, and hold us to it.
+| Project | Repository | Ships | Current release | Notes |
+|---|---|---|---|---|
+| **git-bolt** | [`servil-software-factory/git-bolt`](https://github.com/servil-software-factory/git-bolt) | `git-bolt` (`git bolt` CLI) | `1.0.0` | **Our first Official project.** Transparent 256-bit BLAKE3 integrity overlay for stock Git commits (`unsafe_code = "forbid"`, single runtime dependency `blake3-servil-core`). The `git-bolt-blake3-v1` format is frozen; repeated cross-family audit rounds are closed, the parsers are fuzz-tested in CI, and the canonical core is Lean-proved with Rust↔Lean differential conformance. Released under the digest-bound tag `v1.0.0+blake3-108ab80a3d4c8b8ccec78a558bc8c52a2c281719a489f1121951556fb8556458`; the published crate is byte-identical to the reproducibly packaged archive. Honest limit: audited by AI audit rounds and machine-checked proofs, not yet by a human security auditor. |
 
 ### Pre-1.0 Candidates (Path to Official)
 
@@ -55,7 +57,6 @@ Projects actively running our Factory practices, gates, security reporting, and 
 |---|---|---|---|---|
 | **BLAKE3-Servil** | [`servil-software-factory/BLAKE3`](https://github.com/servil-software-factory/BLAKE3) | `blake3-servil-core`, `blake3-servil`, `blake3-servil-version` | `0.12.0` (pre-1.0) | First candidate for Official status at `1.0`. It is where the practices below come from, and it runs most of them today: `SECURITY.md`, `QUALITY.md`, mechanical landing gates, **Causal Testing** (fast red→green split checks plus cross-family semantic fault planting), machine-checked kernel proofs, reproducible releases, public after-action reports, hash-pinned CI inputs, **zero third-party runtime dependencies in shipped library crates**, **zero C compiler build dependency (`global_asm!`, `#487`)**, `cargo-deny`/`cargo-vet` gating with explicit `agent-safe-to-deploy`/`agent-safe-to-run` criteria (`#479`), cross-family landing review on shipped code (Rule 2), and the `#499` stateful-type & defense-in-depth rollout (validated by a 12-run blinded before/after GPT Astra audit that cut findings **82.7%**, `168 → 29`, with `0` memory-safety findings and `76 → 0` across Tree, Batch, and concurrent `Pipeline`). Pre-1.0 APIs may still change between minor versions. |
 | **b3sum** | [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum) | `b3sums` (`b3sum` CLI) and reproducible static Linux binaries | `0.12.0` (pre-1.0) | Split out of `BLAKE3` into its own repository so the CLI and libraries evolve and release cleanly; depends on `blake3-servil` and ships reproducible static musl Linux binaries alongside crates.io releases. |
-| **git-bolt** | [`servil-software-factory/git-bolt`](https://github.com/servil-software-factory/git-bolt) | `git-bolt` (`git bolt` CLI) | `0.5.0` (pre-1.0) | Transparent 256-bit BLAKE3 integrity overlay for stock Git commits (`unsafe_code = "forbid"`, single runtime dependency `blake3-servil-core`). Full Factory QA bar in place: normative `git-bolt-blake3-v1` profile and `vectors/v1.json`, Causal Testing, planted-fault controls, zero-exemption `cargo-deny`/`cargo-vet`, multi-platform CI, whole-repo GPT Astra audit (all High/Medium findings resolved), and reproducible crate packaging (`tools/crates-release.sh`). |
 
 ### Infrastructure
 
