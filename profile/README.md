@@ -88,7 +88,7 @@ Research prototypes, libraries, and tools under exploration. **We do not commit 
 
 ## How We Build Official Projects
 
-Our engineering standards — stateful types, simplicity and deletion, Causal Testing, mechanical SHA-pinned landing gates, cross-family AI reviews, zero-dependency supply-chain hardening, formal kernel proofs, and reproducible releases — live in one place: the **Servil Software Factory Manual** ([Chapter 1: Philosophy, Strategy, Style](../manual/01-philosophy.md), [Chapter 2: Causal Testing](../manual/02-causal-testing.md)), alongside `BLAKE3-Servil`'s [`QUALITY.md`](https://github.com/servil-software-factory/BLAKE3/blob/main/QUALITY.md), [`CONTRIBUTING.md`](https://github.com/servil-software-factory/BLAKE3/blob/main/CONTRIBUTING.md), and [`docs/quality-manual.md`](https://github.com/servil-software-factory/BLAKE3/blob/main/docs/quality-manual.md).
+Our engineering standards — stateful types, simplicity and deletion, dedicated cross-family **Simplicity Audits** alongside security audits, Causal Testing, mechanical SHA-pinned landing gates, cross-family AI reviews, zero-dependency supply-chain hardening, formal kernel proofs, and reproducible releases — live in one place: the **Servil Software Factory Manual** ([Chapter 1: Philosophy, Strategy, Style](../manual/01-philosophy.md), [Chapter 2: Causal Testing](../manual/02-causal-testing.md)), alongside `BLAKE3-Servil`'s [`QUALITY.md`](https://github.com/servil-software-factory/BLAKE3/blob/main/QUALITY.md), [`CONTRIBUTING.md`](https://github.com/servil-software-factory/BLAKE3/blob/main/CONTRIBUTING.md), and [`docs/quality-manual.md`](https://github.com/servil-software-factory/BLAKE3/blob/main/docs/quality-manual.md).
 
 ---
 

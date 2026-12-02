@@ -12,7 +12,7 @@ Read this chapter at the start of every session and after compaction. Whenever y
    Prefer the simplest design that meets the contract and performs well: one source of truth, fewest concepts, fewest modes and runtime branches. Before patching an inherited mechanism, ask whether deleting or replacing it is cleaner. Read your diff as an inventory — every type, flag, file, and rule must earn its place.
 
 2. **Leaving a half-migration, duplicate, or "later" cleanup?** → **Finish in one landing; extirpate vestiges immediately.**
-   Cut changes small enough that one landing finishes them, and delete superseded paths in the same commit without spending time measuring them. Collapse duplicates into one implementation with two users. Between tasks, take a dedicated pass — and run periodic whole-repo cross-family **style audits** against this chapter — just to look for what can be simplified, tightened, or deleted.
+   Cut changes small enough that one landing finishes them, and delete superseded paths in the same commit without spending time measuring them. Collapse duplicates into one implementation with two users. Between tasks and after major features, run a dedicated whole-repo cross-family **Simplicity Audit** (separate from security/bug audits — see below) just to look for what can be simplified, collapsed, or deleted.
 
 3. **Writing "caller must…" in a comment, or reaching for a new crate?** → **Make invalid states unwriteable, and keep the relied-upon base tiny.**
    Put invariants into private fields, checked constructors, newtypes, explicit state machines, and RAII guards so the compiler enforces them for internal and external callers alike. Keep safety/correctness checks active in release builds (fail stop, no silent fallbacks), justify every `unsafe` and `debug_assert!`, prefer small owned code over third-party dependencies, hash-pin every build/CI input, and dogfood [`git-bolt`](https://github.com/servil-software-factory/git-bolt) (`git bolt enable --local` in default `ignore` mode; requires Git 2.56+) to attach transparent 256-bit BLAKE3 integrity headers to new commits and pin new tags with digest-bound names (`<tag>+blake3-<64-hex>`). *(Full chapter: [`profile/README.md`](../profile/README.md), `BLAKE3` [`docs/quality-manual.md`](https://github.com/servil-software-factory/BLAKE3/blob/next/docs/quality-manual.md).)*
@@ -41,6 +41,18 @@ We try to make machine-checked proofs (Lean 4, and Z3 for machine code) of whate
 4. **Prove the boundary cases, not the happy path.** The properties that matter live at the edges the tests historically miss: empty and body-less inputs, unmatched or duplicate headers, shallow/truncated histories, substituted pins. If the spec is silent on an edge, the proof is silent too — spec gaps, not proof gaps, are where verified systems fail.
 5. **Keep the proved model from drifting.** Differential conformance tests run the shipped code against the spec's model and vectors on every change. A proof about yesterday's model is a claim about yesterday's code.
 6. **Say plainly what is not proved.** Every verification effort names its remainder: the I/O shell, the host program's behavior, the compiler, the hardware. The proof narrows what a user must rely on; it never eliminates reliance.
+
+---
+
+## Simplicity Audits: hunt for deletions separately from bugs
+
+Incremental features, fixes, and security hardening naturally leave behind geological strata — parallel maps, second passes, duplicated walkers, wrapper chains, and mirror-image codecs. We clear them systematically with periodic **Simplicity Audits**:
+
+1. **Keep Simplicity Audits strictly separate from Security Audits.** When you ask a reviewer for bugs and style together, bug-hunting crowds out deletion. A Simplicity Audit explicitly tells fresh-context reviewers (two different model families, given the whole module or crate) to *assume the code works* and hunt exclusively for concepts, states, passes, wrappers, and files that can be deleted, collapsed, or flattened.
+2. **Audit whole modules, not single diffs.** Accumulated complexity is invisible in any one small PR; it jumps out immediately when you read the whole crate at once after a wave of features lands.
+3. **Require concrete designs and honest LOC/risk estimates.** Vague advice ("refactor this file") wastes time. Every candidate names exact lines, what complexity exists today, the simpler replacement, estimated net LOC deleted, and any security, performance, or public-API trade-off.
+4. **Verify every proposal against invariants before cutting.** Reject simplifications that silently regress hot-path performance, blow up memory, weaken fail-closed boundaries, or break a `1.x` public API. Keep only simplifications that preserve every guarantee while shrinking the mental model.
+5. **Land under the full verification bar.** A Simplicity Pass runs the exact same test suites, planted-fault controls, conformance checks, benchmarks (where hot paths move), and cross-family Rule 2 review as any feature landing.
 
 ---
 
