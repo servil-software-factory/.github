@@ -1,0 +1,545 @@
+name: bolt-merge
+
+# Self-contained drop-in reusable GitHub Actions workflow for transparent, merge-time
+# BLAKE3 stamping (zero external server, zero mutable script fetch).
+#
+# Any repository can opt in with a ~10-line caller workflow pinned to a commit SHA:
+#
+#   name: bolt-merge
+#   on:
+#     issue_comment:
+#       types: [created]
+#   permissions:
+#     contents: write
+#     pull-requests: write
+#   jobs:
+#     merge:
+#       if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/bolt-merge')
+#       uses: servil-software-factory/.github/.github/workflows/bolt-merge.yml@<pinned-sha>
+#
+# Collaborators with `write`, `maintain`, or `admin` permission comment on an open,
+# non-draft PR (whose required checks and reviews are green):
+#   /bolt-merge [merge|squash] [<40-hex-head-sha>]
+
+on:
+  workflow_call:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bolt-merge:
+    name: bolt-merge (merge-time BLAKE3 stamping)
+    if: github.event_name == 'issue_comment' && github.event.action == 'created' && github.event.issue.pull_request != null
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+      GITHUB_SERVER_URL: ${{ github.server_url }}
+      PR_NUMBER: ${{ github.event.issue.number }}
+      COMMENTER: ${{ github.event.comment.user.login }}
+      COMMENT_BODY: ${{ github.event.comment.body }}
+      GIT_BOLT_RELEASE_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v1.1.0%2Bblake3-ff9983d541e0de840342b393d04f8507ef1ee4cff8b312f342e2fc56a2795596/git-bolt-x86_64-unknown-linux-gnu
+      GIT_BOLT_SHA256: 16a53dcc56e25a0df8d38ed85c6b6023fb05ad3cf7ade58a5081f905af9e4d39
+    steps:
+      - name: Download and SHA-256-verify git-bolt 1.1.0 binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL "$GIT_BOLT_RELEASE_URL" -o "$RUNNER_TEMP/bin/git-bolt"
+          echo "${GIT_BOLT_SHA256}  $RUNNER_TEMP/bin/git-bolt" | sha256sum -c -
+          chmod 0755 "$RUNNER_TEMP/bin/git-bolt"
+          "$RUNNER_TEMP/bin/git-bolt" --version
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Run /bolt-merge bare-repo merge, BLAKE3 stamp, strict verify, and atomic FF push
+        shell: bash
+        run: |
+          python3 - <<'BOLT_MERGE_PY'
+          #!/usr/bin/env python3
+          """Drop-in GitHub Actions driver for transparent merge-time BLAKE3 stamping (`/bolt-merge`).
+
+          Never checks out PR files onto disk and never force-pushes PR branches.
+          Performs a pure bare-repo `git merge-tree --write-tree` + `git commit-tree`,
+          stamps the resulting merge or squash commit with `git-bolt`, strictly verifies
+          the complete BLAKE3 chain, re-checks live PR state/mergeability right before
+          pushing, and pushes strictly fast-forward (never `--force`) to `refs/heads/<base>`.
+          """
+
+          import base64
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import tempfile
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
+
+          SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+          LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+          ALLOWED_PERMS = {"admin", "maintain", "write"}
+          ALLOWED_MERGEABLE_STATES = {"clean", "has_hooks"}
+
+
+          def is_valid_sha(s: str) -> bool:
+              return bool(SHA_RE.fullmatch(s))
+
+
+          def is_valid_login(login: str) -> bool:
+              """Validate GitHub username; intentionally rejects `[bot]` logins to prevent loops."""
+              return bool(LOGIN_RE.fullmatch(login))
+
+
+          def is_valid_branch_name(name: str) -> bool:
+              if (
+                  not name
+                  or len(name) > 255
+                  or name.startswith(("-", "/"))
+                  or name.endswith(("/", "."))
+                  or ".." in name
+                  or "//" in name
+                  or "@{" in name
+                  or name == "@"
+              ):
+                  return False
+              if any(ord(c) <= 0x20 or ord(c) == 0x7F or c in "~^:?*[\\" for c in name):
+                  return False
+              for comp in name.split("/"):
+                  if not comp or comp.startswith(".") or comp.endswith(".lock"):
+                      return False
+              return True
+
+
+          def parse_command_body(body: str):
+              """Parse `/bolt-merge [merge|squash] [<40-hex>]` from the FIRST non-empty line only."""
+              first = next((line.strip() for line in body.splitlines() if line.strip()), None)
+              if first is None:
+                  return None
+              toks = first.split()
+              if toks[0] != "/bolt-merge":
+                  return None
+              if toks in (["/bolt-merge"], ["/bolt-merge", "merge"]):
+                  return ("merge", None)
+              if toks == ["/bolt-merge", "squash"]:
+                  return ("squash", None)
+              if len(toks) == 2 and is_valid_sha(toks[1]):
+                  return ("merge", toks[1].lower())
+              if len(toks) == 3 and toks[1] in ("merge", "squash") and is_valid_sha(toks[2]):
+                  return (toks[1], toks[2].lower())
+              raise ValueError(
+                  "invalid /bolt-merge command; expected `/bolt-merge [merge|squash] [<40-hex-head-sha>]`"
+              )
+
+
+          def sanitize_single_line(s: str, max_chars: int = 200) -> str:
+              cleaned = "".join(" " if ord(c) < 0x20 or ord(c) == 0x7F else c for c in s)
+              return " ".join(cleaned.split())[:max_chars]
+
+
+          def sanitize_comment_error(err: str) -> str:
+              cleaned = "".join(
+                  " " if (ord(c) < 0x20 and c != "\n") or ord(c) == 0x7F else c
+                  for c in err[:500]
+              )
+              return cleaned.replace("```", "'''")
+
+
+          def validate_pr_mergeable(pr: dict, expected_head_sha: str | None) -> None:
+              num = pr["number"]
+              if pr.get("state") != "open":
+                  raise RuntimeError(f"pull request #{num} is not open (state: {pr.get('state')})")
+              if pr.get("draft"):
+                  raise RuntimeError(f"pull request #{num} is a draft; mark it ready for review first")
+              base_ref = pr["base"]["ref"]
+              base_sha = pr["base"]["sha"].lower()
+              head_sha = pr["head"]["sha"].lower()
+              if not is_valid_branch_name(base_ref):
+                  raise RuntimeError(f"invalid pull request base.ref: {sanitize_single_line(base_ref, 128)}")
+              if not is_valid_sha(base_sha) or not is_valid_sha(head_sha):
+                  raise RuntimeError("pull request response contained invalid base or head SHA")
+              if expected_head_sha is not None and head_sha != expected_head_sha.lower():
+                  raise RuntimeError(
+                      f"pull request #{num} head is `{head_sha}`, which does not match pinned `{expected_head_sha}`"
+                  )
+              mergeable = pr.get("mergeable")
+              mstate = pr.get("mergeable_state") or ""
+              if mergeable is None or mstate in ("", "unknown"):
+                  raise RuntimeError(
+                      f"GitHub is still computing mergeability for pull request #{num}; retry `/bolt-merge` shortly"
+                  )
+              if mergeable is not True or mstate not in ALLOWED_MERGEABLE_STATES:
+                  raise RuntimeError(
+                      f"pull request #{num} is not cleanly mergeable "
+                      f"(mergeable={mergeable!r}, mergeable_state={mstate!r}); "
+                      "required reviews, status checks, or conflict resolution must pass first"
+                  )
+
+
+          def gh_api(api_base: str, token: str, method: str, path: str, payload: dict | None = None) -> dict:
+              url = f"{api_base.rstrip('/')}{path}"
+              data = json.dumps(payload).encode() if payload is not None else None
+              headers = {
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "servil-bolt-merge/1.1",
+              }
+              if data is not None:
+                  headers["Content-Type"] = "application/json"
+              req = urllib.request.Request(url, data=data, headers=headers, method=method)
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      raw = resp.read().decode()
+                      return json.loads(raw) if raw else {}
+              except urllib.error.HTTPError as e:
+                  body = sanitize_single_line(e.read().decode(errors="replace"), 300)
+                  raise RuntimeError(f"GitHub API {method} {path} failed: HTTP {e.code}: {body}") from None
+
+
+          def run_git(
+              cwd: Path | None,
+              args: list[str],
+              token: str | None = None,
+              extra_env: dict[str, str] | None = None,
+              check: bool = True,
+              server_url: str = "https://github.com",
+          ) -> subprocess.CompletedProcess:
+              env = os.environ.copy()
+              env["GIT_TERMINAL_PROMPT"] = "0"
+              env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+              env["GIT_CONFIG_SYSTEM"] = "/dev/null"
+              if token is not None:
+                  basic = base64.b64encode(f"x-access-token:{token}".encode()).decode("ascii")
+                  base_server = server_url.rstrip("/")
+                  env["GIT_CONFIG_COUNT"] = "2"
+                  env["GIT_CONFIG_KEY_0"] = "credential.helper"
+                  env["GIT_CONFIG_VALUE_0"] = ""
+                  env["GIT_CONFIG_KEY_1"] = f"http.{base_server}/.extraheader"
+                  env["GIT_CONFIG_VALUE_1"] = f"AUTHORIZATION: basic {basic}"
+              else:
+                  env["GIT_CONFIG_COUNT"] = "1"
+                  env["GIT_CONFIG_KEY_0"] = "credential.helper"
+                  env["GIT_CONFIG_VALUE_0"] = ""
+              if extra_env:
+                  env.update(extra_env)
+              cmd = ["git"] + (["-C", str(cwd)] if cwd is not None else []) + args
+              proc = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+              if check and proc.returncode != 0:
+                  raise RuntimeError(
+                      f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.strip()}"
+                  )
+              return proc
+
+
+          def merge_and_stamp_in_bare_repo(
+              bare_dir: Path,
+              bolt_bin: str,
+              pr_number: int,
+              base_ref: str,
+              base_sha: str,
+              head_sha: str,
+              title: str,
+              commenter: str,
+              mode: str,
+              bot_name: str = "github-actions[bot]",
+              bot_email: str = "41898282+github-actions[bot]@users.noreply.github.com",
+          ) -> dict:
+              if base_sha == head_sha:
+                  raise RuntimeError("PR head equals base commit; nothing to merge")
+              anc = run_git(bare_dir, ["merge-base", "--is-ancestor", head_sha, base_sha], check=False)
+              if anc.returncode == 0:
+                  raise RuntimeError("PR head is already an ancestor of the base branch; nothing to merge")
+
+              # Inspect every PR commit: allow verified or plain (`absent`), refuse tampered/malformed/stale/unsupported.
+              rev_list = run_git(bare_dir, ["rev-list", "--reverse", f"{base_sha}..{head_sha}", "--"]).stdout.splitlines()
+              commits = [c.strip() for c in rev_list if c.strip()]
+              if not commits:
+                  raise RuntimeError("no commits found in pull request range")
+              author_stamped = 0
+              for csha in commits:
+                  chk = subprocess.run(
+                      [bolt_bin, "check", csha, "--json"],
+                      cwd=bare_dir,
+                      stdin=subprocess.DEVNULL,
+                      capture_output=True,
+                      text=True,
+                  )
+                  try:
+                      rep = json.loads(chk.stdout)
+                  except json.JSONDecodeError:
+                      raise RuntimeError(f"git-bolt check failed on commit {csha[:12]}: {chk.stderr.strip()}") from None
+                  st = rep.get("status")
+                  if st == "verified":
+                      author_stamped += 1
+                  elif st == "absent":
+                      pass
+                  else:
+                      detail = rep.get("status_detail") or chk.stderr.strip()
+                      raise RuntimeError(f"refusing to merge commit {csha[:12]} with status {st}: {detail}")
+
+              # Pure object-store 3-way merge via `git merge-tree --write-tree` (zero working-tree checkout).
+              mt = run_git(
+                  bare_dir,
+                  ["merge-tree", "--write-tree", "--name-only", "--no-messages", base_sha, head_sha],
+                  check=False,
+              )
+              if mt.returncode != 0:
+                  conflicts = [l.strip() for l in mt.stdout.splitlines()[1:] if l.strip()][:10]
+                  if conflicts:
+                      raise RuntimeError(
+                          f"merge conflict while merging PR #{pr_number} into {base_ref}: {', '.join(conflicts)}"
+                      )
+                  raise RuntimeError(f"git merge-tree failed: {sanitize_single_line(mt.stderr, 300)}")
+              merged_tree = (mt.stdout.splitlines()[0] if mt.stdout.splitlines() else "").strip().lower()
+              if not is_valid_sha(merged_tree):
+                  raise RuntimeError(f"git merge-tree returned unexpected tree OID: {merged_tree!r}")
+
+              subject = sanitize_single_line(title) or f"Pull request #{pr_number}"
+              if mode == "merge":
+                  an, ae = bot_name, bot_email
+                  msg = (
+                      f"Merge pull request #{pr_number}: {subject}\n\n"
+                      f"Merged and BLAKE3-stamped by git-bolt on command from @{commenter}.\n"
+                  )
+                  ct_args = ["commit-tree", merged_tree, "-p", base_sha, "-p", head_sha, "-m", msg]
+              else:
+                  au = run_git(bare_dir, ["show", "-s", "--format=%an%n%ae", head_sha], check=False)
+                  alines = au.stdout.splitlines()
+                  an = sanitize_single_line(alines[0], 128) if len(alines) >= 1 and alines[0].strip() else bot_name
+                  ae = sanitize_single_line(alines[1], 128) if len(alines) >= 2 and alines[1].strip() else bot_email
+                  msg = (
+                      f"{subject} (#{pr_number})\n\n"
+                      f"Squashed and BLAKE3-stamped by git-bolt on command from @{commenter}.\n"
+                  )
+                  ct_args = ["commit-tree", merged_tree, "-p", base_sha, "-m", msg]
+
+              plain_sha = run_git(
+                  bare_dir,
+                  ct_args,
+                  extra_env={
+                      "GIT_AUTHOR_NAME": an,
+                      "GIT_AUTHOR_EMAIL": ae,
+                      "GIT_COMMITTER_NAME": bot_name,
+                      "GIT_COMMITTER_EMAIL": bot_email,
+                  },
+              ).stdout.strip().lower()
+              if not is_valid_sha(plain_sha):
+                  raise RuntimeError(f"git commit-tree returned unexpected OID: {plain_sha!r}")
+
+              # Point HEAD in bare repo to `plain_sha` and stamp via `git-bolt __hook-post-commit`, then verify strictly!
+              run_git(bare_dir, ["update-ref", "refs/heads/bolt-stage", plain_sha])
+              run_git(bare_dir, ["symbolic-ref", "HEAD", "refs/heads/bolt-stage"])
+              stamp = subprocess.run(
+                  [bolt_bin, "__hook-post-commit"],
+                  cwd=bare_dir,
+                  stdin=subprocess.DEVNULL,
+                  capture_output=True,
+                  text=True,
+              )
+              if stamp.returncode != 0:
+                  raise RuntimeError(f"git-bolt stamp failed: {stamp.stderr.strip()}")
+              stamped_sha = run_git(bare_dir, ["rev-parse", "refs/heads/bolt-stage"]).stdout.strip().lower()
+              if stamped_sha == plain_sha:
+                  raise RuntimeError("git-bolt __hook-post-commit left merge commit unstamped")
+
+              verify = subprocess.run(
+                  [bolt_bin, "check", stamped_sha, "--strict", "--no-shallow", "--json"],
+                  cwd=bare_dir,
+                  stdin=subprocess.DEVNULL,
+                  capture_output=True,
+                  text=True,
+              )
+              if verify.returncode != 0:
+                  raise RuntimeError(f"stamped commit failed strict verification: {verify.stderr.strip()}")
+              vrep = json.loads(verify.stdout)
+              if vrep.get("status") != "verified" or not vrep.get("blake3"):
+                  raise RuntimeError(f"stamped commit did not verify cleanly: {vrep}")
+
+              return {
+                  "plain_commit_sha": plain_sha,
+                  "stamped_commit_sha": stamped_sha,
+                  "blake3_id": vrep["blake3"],
+                  "mode": mode,
+                  "pr_commit_count": len(commits),
+                  "pr_author_stamped_count": author_stamped,
+              }
+
+
+          def execute_merge_against_remote(
+              bare_dir: Path,
+              remote: str,
+              token: str | None,
+              bolt_bin: str,
+              pr_number: int,
+              base_ref: str,
+              expected_base_sha: str,
+              expected_head_sha: str,
+              title: str,
+              commenter: str,
+              mode: str,
+              before_push,
+              server_url: str = "https://github.com",
+          ) -> dict:
+              if not is_valid_branch_name(base_ref):
+                  raise RuntimeError(f"invalid base branch name: {base_ref}")
+              run_git(None, ["init", "--bare", "--quiet", str(bare_dir)])
+              run_git(
+                  bare_dir,
+                  [
+                      "fetch",
+                      "--no-tags",
+                      "--quiet",
+                      "--",
+                      remote,
+                      f"+refs/heads/{base_ref}:refs/heads/pr-base",
+                      f"+refs/pull/{pr_number}/head:refs/heads/pr-head",
+                  ],
+                  token=token,
+                  server_url=server_url,
+              )
+              live_base = run_git(bare_dir, ["rev-parse", "refs/heads/pr-base"]).stdout.strip().lower()
+              if live_base != expected_base_sha.lower():
+                  raise RuntimeError(
+                      f"base branch `{base_ref}` moved concurrently (expected {expected_base_sha[:12]}, fetched {live_base[:12]}); re-run `/bolt-merge`"
+                  )
+              live_head = run_git(bare_dir, ["rev-parse", "refs/heads/pr-head"]).stdout.strip().lower()
+              if live_head != expected_head_sha.lower():
+                  raise RuntimeError(
+                      f"PR #{pr_number} head moved concurrently (expected {expected_head_sha[:12]}, fetched {live_head[:12]}); re-run `/bolt-merge`"
+                  )
+
+              res = merge_and_stamp_in_bare_repo(
+                  bare_dir,
+                  bolt_bin,
+                  pr_number,
+                  base_ref,
+                  expected_base_sha.lower(),
+                  expected_head_sha.lower(),
+                  title,
+                  commenter,
+                  mode,
+              )
+              before_push()
+              # Atomic CAS + guaranteed fast-forward push: `stamped_commit_sha`'s first parent is
+              # `expected_base_sha`, so `--force-with-lease` refuses BOTH forward advances AND backward
+              # resets of `refs/heads/<base_ref>`.
+              run_git(
+                  bare_dir,
+                  [
+                      "push",
+                      "--quiet",
+                      f"--force-with-lease=refs/heads/{base_ref}:{expected_base_sha.lower()}",
+                      "--",
+                      remote,
+                      f"{res['stamped_commit_sha']}:refs/heads/{base_ref}",
+                  ],
+                  token=token,
+                  server_url=server_url,
+              )
+              return res
+
+
+          def format_success_comment(res: dict, base_ref: str, commenter: str) -> str:
+              total = res["pr_commit_count"]
+              stamped = res["pr_author_stamped_count"]
+              if stamped == total and total > 0:
+                  prov = f"All {total} PR commit(s) already carried verified author-side BLAKE3 commitments."
+              else:
+                  plain = total - stamped
+                  prov = (
+                      f"{plain} of {total} PR commit(s) had no author-side `bolt-*` headers; "
+                      f"this BLAKE3 commitment was computed at merge time from objects fetched from GitHub "
+                      f"(protecting `{base_ref}` from post-merge tampering, while relying on GitHub for the un-stamped PR input)."
+                  )
+              sha = res["stamped_commit_sha"]
+              return (
+                  f"Merged into `{base_ref}` via `/bolt-merge {res['mode']}` (requested by @{commenter}).\n\n"
+                  f"- **Commit (SHA-1):** `{sha}` (`{sha[:12]}`)\n"
+                  f"- **Canonical BLAKE3 ID:** `{res['blake3_id']}`\n"
+                  f"- **Provenance:** {prov}\n"
+              )
+
+
+          def main() -> int:
+              body = os.environ.get("COMMENT_BODY", "")
+              parsed = parse_command_body(body)
+              if parsed is None:
+                  print("Ignoring non-/bolt-merge comment.")
+                  return 0
+              mode, pinned_sha = parsed
+
+              repo = os.environ["GITHUB_REPOSITORY"]
+              pr_number = int(os.environ["PR_NUMBER"])
+              commenter = os.environ["COMMENTER"]
+              token = os.environ["GITHUB_TOKEN"]
+              api_base = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+              bolt_bin = os.environ.get("GIT_BOLT_BIN", "git-bolt")
+
+              if not is_valid_login(commenter):
+                  print(f"Refusing invalid or bot commenter login: {commenter!r}", file=sys.stderr)
+                  return 0
+
+              perm_resp = gh_api(api_base, token, "GET", f"/repos/{repo}/collaborators/{commenter}/permission")
+              perm = perm_resp.get("permission", "")
+              if perm not in ALLOWED_PERMS:
+                  print(f"Refusing unauthorized commenter @{commenter} (permission={perm!r})", file=sys.stderr)
+                  return 0
+
+              try:
+                  pr = gh_api(api_base, token, "GET", f"/repos/{repo}/pulls/{pr_number}")
+                  validate_pr_mergeable(pr, pinned_sha)
+                  base_ref = pr["base"]["ref"]
+                  base_sha = pr["base"]["sha"].lower()
+                  head_sha = pr["head"]["sha"].lower()
+                  server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+                  if not server_url.startswith("https://"):
+                      raise RuntimeError(f"refusing non-HTTPS GITHUB_SERVER_URL: {server_url!r}")
+                  clone_url = f"{server_url}/{repo}.git"
+
+                  def recheck() -> None:
+                      live = gh_api(api_base, token, "GET", f"/repos/{repo}/pulls/{pr_number}")
+                      validate_pr_mergeable(live, head_sha)
+                      if live["base"]["ref"] != base_ref or live["base"]["sha"].lower() != base_sha:
+                          raise RuntimeError(f"pull request #{pr_number} base changed while preparing merge; re-run `/bolt-merge`")
+
+                  with tempfile.TemporaryDirectory(prefix="bolt-merge-") as tmp:
+                      res = execute_merge_against_remote(
+                          Path(tmp) / "bare.git",
+                          clone_url,
+                          token,
+                          bolt_bin,
+                          pr_number,
+                          base_ref,
+                          base_sha,
+                          head_sha,
+                          pr.get("title", ""),
+                          commenter,
+                          mode,
+                          recheck,
+                          server_url=server_url,
+                      )
+                  comment = format_success_comment(res, base_ref, commenter)
+                  gh_api(api_base, token, "POST", f"/repos/{repo}/issues/{pr_number}/comments", {"body": comment})
+                  print(f"Merged PR #{pr_number} -> {res['stamped_commit_sha']} (blake3 {res['blake3_id']})")
+                  return 0
+              except Exception as exc:
+                  safe = sanitize_comment_error(str(exc))
+                  gh_api(
+                      api_base,
+                      token,
+                      "POST",
+                      f"/repos/{repo}/issues/{pr_number}/comments",
+                      {"body": f"`/bolt-merge` refused:\n\n```\n{safe}\n```\n"},
+                  )
+                  print(f"bolt-merge refused: {exc}", file=sys.stderr)
+                  return 1
+
+
+          if __name__ == "__main__":
+              sys.exit(main())
+          BOLT_MERGE_PY
