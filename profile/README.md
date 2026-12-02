@@ -14,7 +14,7 @@ That is easy to say and hard to do. This page explains how we do it, which proje
 - **Causal Testing as a Cargo plugin** → [`cargo-causal`](https://github.com/servil-software-factory/cargo-causal) (experimental).
 - **Post-quantum signatures, research prototypes, bindings** → see **Experimental Projects** below.
 
-Every project below is pre-1.0. See **Project Status** for exactly what that means in terms of support.
+See **Project Status** below for which projects are Official (`1.x`) and which are pre-1.0 or experimental.
 
 ---
 
@@ -45,7 +45,7 @@ We reserve Official status — our full commitment to long-term bug and security
 
 | Project | Repository | Ships | Current release | Notes |
 |---|---|---|---|---|
-| **git-bolt** | [`servil-software-factory/git-bolt`](https://github.com/servil-software-factory/git-bolt) | `git-bolt` (`git bolt` CLI) | `1.0.0` | **Our first Official project.** Transparent 256-bit BLAKE3 integrity overlay for stock Git commits (`unsafe_code = "forbid"`, single runtime dependency `blake3-servil-core`). The `git-bolt-blake3-v1` format is frozen; repeated cross-family audit rounds are closed, the parsers are fuzz-tested in CI, and the canonical core is Lean-proved with Rust↔Lean differential conformance. Released under the digest-bound tag `v1.0.0+blake3-108ab80a3d4c8b8ccec78a558bc8c52a2c281719a489f1121951556fb8556458`; the published crate is byte-identical to the reproducibly packaged archive. Honest limit: audited by AI audit rounds and machine-checked proofs, not yet by a human security auditor. |
+| **git-bolt** | [`servil-software-factory/git-bolt`](https://github.com/servil-software-factory/git-bolt) | `git-bolt` (`git bolt` CLI) | `1.1.0` | **Our first Official project.** Transparent 256-bit BLAKE3 integrity overlay for stock Git commits (`unsafe_code = "forbid"`, single runtime dependency `blake3-servil-core`). The `git-bolt-blake3-v1` format is frozen; repeated cross-family audit rounds are closed, the parsers are fuzz-tested in CI, and the canonical core is Lean-proved with Rust↔Lean differential conformance. Released under the digest-bound tag `v1.1.0+blake3-ff9983d541e0de840342b393d04f8507ef1ee4cff8b312f342e2fc56a2795596` (with reproducible `.crate` and pre-built Linux x86-64/aarch64 binaries, plus a drop-in reusable `/bolt-merge` GitHub Actions workflow). Honest limit: audited by AI audit rounds and machine-checked proofs, not yet by a human security auditor. |
 
 ### Pre-1.0 Candidates (Path to Official)
 
