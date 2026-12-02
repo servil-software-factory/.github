@@ -13,8 +13,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      GIT_BOLT_REPO: https://github.com/servil-software-factory/git-bolt.git
-      GIT_BOLT_SHA: 55da89fe6017a579be458731a0d30c1fa3825705
+      GIT_BOLT_RELEASE_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v1.1.0%2Bblake3-ff9983d541e0de840342b393d04f8507ef1ee4cff8b312f342e2fc56a2795596/git-bolt-x86_64-unknown-linux-gnu
+      GIT_BOLT_SHA256: 16a53dcc56e25a0df8d38ed85c6b6023fb05ad3cf7ade58a5081f905af9e4d39
       PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -24,26 +24,16 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
-        with:
-          toolchain: stable
-
-      - name: Build hash-pinned git-bolt verifier
+      - name: Download and SHA-256-verify git-bolt 1.1.0 verifier
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf /tmp/git-bolt-verifier
-          git init --quiet /tmp/git-bolt-verifier
-          git -C /tmp/git-bolt-verifier fetch --quiet --depth=1 "$GIT_BOLT_REPO" "$GIT_BOLT_SHA"
-          git -C /tmp/git-bolt-verifier checkout --quiet --detach FETCH_HEAD
-          got=$(git -C /tmp/git-bolt-verifier rev-parse HEAD)
-          if [ "$got" != "$GIT_BOLT_SHA" ]; then
-            echo "::error::git-bolt checkout SHA mismatch: got $got, expected $GIT_BOLT_SHA"
-            exit 1
-          fi
-          cargo build --release --locked --manifest-path /tmp/git-bolt-verifier/Cargo.toml
-          echo "/tmp/git-bolt-verifier/target/release" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL "$GIT_BOLT_RELEASE_URL" -o "$RUNNER_TEMP/bin/git-bolt"
+          echo "${GIT_BOLT_SHA256}  $RUNNER_TEMP/bin/git-bolt" | sha256sum -c -
+          chmod 0755 "$RUNNER_TEMP/bin/git-bolt"
+          "$RUNNER_TEMP/bin/git-bolt" --version
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Verify every commit in PR carries valid git-bolt BLAKE3 commitments
         shell: bash
