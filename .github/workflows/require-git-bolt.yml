@@ -13,8 +13,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      GIT_BOLT_RELEASE_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v1.1.0%2Bblake3-ff9983d541e0de840342b393d04f8507ef1ee4cff8b312f342e2fc56a2795596/git-bolt-x86_64-unknown-linux-gnu
-      GIT_BOLT_SHA256: 16a53dcc56e25a0df8d38ed85c6b6023fb05ad3cf7ade58a5081f905af9e4d39
+      GIT_BOLT_RELEASE_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v1.2.0%2Bblake3-c19a4c73a9e308e602cb91df6f1862489835cf0c512d5b14c863692d9a9077e0/git-bolt-x86_64-unknown-linux-gnu
+      GIT_BOLT_SHA256: 5cb187362ed1e3cf8b69dd6813fd83dac331e2a184e260d53fa74594e13dc9dd
       PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -24,7 +24,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download and SHA-256-verify git-bolt 1.1.0 verifier
+      - name: Download and SHA-256-verify git-bolt 1.2.0 verifier
         shell: bash
         run: |
           set -euo pipefail

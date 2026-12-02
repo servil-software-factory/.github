@@ -19,7 +19,7 @@ name: bolt-merge
 #
 # Collaborators with `write`, `maintain`, or `admin` permission comment on an open,
 # non-draft PR (whose required checks and reviews are green):
-#   /bolt-merge [merge|squash] [<40-hex-head-sha>]
+#   /bolt-merge [merge|squash] [<40-or-64-hex-head-sha>]
 
 on:
   workflow_call:
@@ -41,10 +41,10 @@ jobs:
       PR_NUMBER: ${{ github.event.issue.number }}
       COMMENTER: ${{ github.event.comment.user.login }}
       COMMENT_BODY: ${{ github.event.comment.body }}
-      GIT_BOLT_RELEASE_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v1.1.0%2Bblake3-ff9983d541e0de840342b393d04f8507ef1ee4cff8b312f342e2fc56a2795596/git-bolt-x86_64-unknown-linux-gnu
-      GIT_BOLT_SHA256: 16a53dcc56e25a0df8d38ed85c6b6023fb05ad3cf7ade58a5081f905af9e4d39
+      GIT_BOLT_RELEASE_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v1.2.0%2Bblake3-c19a4c73a9e308e602cb91df6f1862489835cf0c512d5b14c863692d9a9077e0/git-bolt-x86_64-unknown-linux-gnu
+      GIT_BOLT_SHA256: 5cb187362ed1e3cf8b69dd6813fd83dac331e2a184e260d53fa74594e13dc9dd
     steps:
-      - name: Download and SHA-256-verify git-bolt 1.1.0 binary
+      - name: Download and SHA-256-verify git-bolt 1.2.0 binary
         shell: bash
         run: |
           set -euo pipefail
@@ -80,7 +80,7 @@ jobs:
           import urllib.request
           from pathlib import Path
 
-          SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+          SHA_RE = re.compile(r"^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$")
           LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
           ALLOWED_PERMS = {"admin", "maintain", "write"}
           ALLOWED_MERGEABLE_STATES = {"clean", "has_hooks"}
@@ -132,7 +132,7 @@ jobs:
               if len(toks) == 3 and toks[1] in ("merge", "squash") and is_valid_sha(toks[2]):
                   return (toks[1], toks[2].lower())
               raise ValueError(
-                  "invalid /bolt-merge command; expected `/bolt-merge [merge|squash] [<40-hex-head-sha>]`"
+                  "invalid /bolt-merge command; expected `/bolt-merge [merge|squash] [<40-or-64-hex-head-sha>]`"
               )
 
 
@@ -459,7 +459,7 @@ jobs:
               sha = res["stamped_commit_sha"]
               return (
                   f"Merged into `{base_ref}` via `/bolt-merge {res['mode']}` (requested by @{commenter}).\n\n"
-                  f"- **Commit (SHA-1):** `{sha}` (`{sha[:12]}`)\n"
+                  f"- **Commit (Git OID):** `{sha}` (`{sha[:12]}`)\n"
                   f"- **Canonical BLAKE3 ID:** `{res['blake3_id']}`\n"
                   f"- **Provenance:** {prov}\n"
               )
