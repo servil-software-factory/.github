@@ -70,7 +70,7 @@ We do not rely on SHA-1 collision detection alone to protect repository history.
 
 ## Pre-Release, Workload, and Repo-Baseline Assurance
 
-Per-commit tests and proofs catch local bugs; release and environment boundaries catch the rest. Across factory repositories we apply five lightweight checks:
+Per-commit tests and proofs catch local bugs; release and environment boundaries catch the rest. Across factory repositories we apply six lightweight checks:
 
 1. **Cumulative-diff two-family RC audit (before every stable tag).** Run a fresh-context audit from two different model families over the full `prev-tag..HEAD` diff, explicitly hunting **host, OS, ABI, and runtime boundaries** that unit tests miss: bare-metal trap fall-through, real-time scheduler (`SCHED_FIFO`) priority inversion, pre-2.34 glibc / musl / macOS / Windows linkers, `no_std` feature matrices, assembly ABI hygiene (`vzeroupper`, callee-saved registers, stack alignment, `.cfi` unwind info), and guard-page boundary cases.
 2. **Interleaved real-caller workloads alongside microbenchmarks.** Isolated microbenchmarks miss ISA mode-switch stalls (e.g., `SME2 <-> NEON` or `AVX-512 <-> AVX2`) and cache working-set eviction. Whenever SIMD dispatch thresholds or execution modes change, verify at least one interleaved downstream workload (e.g., `signet` KeyGen/Sign/Verify + mixed-size `b3sum`) on native hardware alongside `cells`.
