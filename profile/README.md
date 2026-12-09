@@ -9,10 +9,11 @@ That is easy to say and hard to do. This page explains how we do it, which proje
 ### Which project should I look at?
 
 - **Fast, verified BLAKE3 hashing in Rust** → [`BLAKE3-Servil`](https://github.com/servil-software-factory/BLAKE3) (library crates) or [`b3sum`](https://github.com/servil-software-factory/b3sum) (CLI).
-- **BLAKE3 integrity for Git history** → [`git-bolt`](https://github.com/servil-software-factory/git-bolt).
+- **BLAKE3 integrity for Git and Jujutsu history** → [`git-bolt`](https://github.com/servil-software-factory/git-bolt) (Official `1.x`) and [`jj-bolt`](https://github.com/servil-software-factory/jj-bolt) (Pre-1.0 Candidate).
+- **Stateless post-quantum signatures on BLAKE3** → [`BLINCS`](https://github.com/servil-software-factory/blincs) (Pre-1.0 Candidate).
 - **Benchmark methodology and raw numbers** → [`bench-hashes`](https://github.com/servil-software-factory/bench-hashes).
 - **Causal Testing as a Cargo plugin** → [`cargo-causal`](https://github.com/servil-software-factory/cargo-causal) (experimental).
-- **Post-quantum signatures, research prototypes, bindings** → see **Experimental Projects** below.
+- **Research prototypes and bindings** → see **Experimental Projects** below.
 
 See **Project Status** below for which projects are Official (`1.x`) and which are pre-1.0 or experimental.
 
@@ -55,8 +56,10 @@ Projects actively running our Factory practices, gates, security reporting, and 
 
 | Project | Repository | Ships | Current release | Notes |
 |---|---|---|---|---|
-| **BLAKE3-Servil** | [`servil-software-factory/BLAKE3`](https://github.com/servil-software-factory/BLAKE3) | `blake3-servil-core`, `blake3-servil`, `blake3-servil-version` | `0.16.0` (pre-1.0) | First candidate for Official status at `1.0`. It is where the practices below come from, and it runs most of them today: `SECURITY.md`, `QUALITY.md`, mechanical landing gates, **Causal Testing** (fast red→green split checks plus cross-family semantic fault planting), machine-checked kernel proofs, reproducible releases, public after-action reports, hash-pinned CI inputs, **zero third-party runtime dependencies in shipped library crates**, **zero C compiler build dependency (`global_asm!`, `#487`)**, `cargo-deny`/`cargo-vet` gating with explicit `agent-safe-to-deploy`/`agent-safe-to-run` criteria (`#479`), cross-family landing review on shipped code (Rule 2), and the `#499` stateful-type & defense-in-depth rollout (validated by a 12-run blinded before/after GPT Astra audit that cut findings **82.7%**, `168 → 29`, with `0` memory-safety findings and `76 → 0` across Tree, Batch, and concurrent `Pipeline`). Pre-1.0 APIs may still change between minor versions. |
+| **BLAKE3-Servil** | [`servil-software-factory/BLAKE3`](https://github.com/servil-software-factory/BLAKE3) | `blake3-servil-core`, `blake3-servil`, `blake3-servil-version` | `0.17.0` (pre-1.0) | First candidate for Official status at `1.0`. It is where the practices below come from, and it runs most of them today: `SECURITY.md`, `QUALITY.md`, mechanical landing gates, **Causal Testing** (fast red→green split checks plus cross-family semantic fault planting), machine-checked kernel proofs, reproducible releases, public after-action reports, hash-pinned CI inputs, **zero third-party runtime dependencies in shipped library crates**, **zero C compiler build dependency (`global_asm!`, `#487`)**, `cargo-deny`/`cargo-vet` gating with explicit `agent-safe-to-deploy`/`agent-safe-to-run` criteria (`#479`), cross-family landing review on shipped code (Rule 2), and the `#499` stateful-type & defense-in-depth rollout (validated by a 12-run blinded before/after GPT Astra audit that cut findings **82.7%**, `168 → 29`, with `0` memory-safety findings and `76 → 0` across Tree, Batch, and concurrent `Pipeline`). Pre-1.0 APIs may still change between minor versions. |
 | **b3sum** | [`servil-software-factory/b3sum`](https://github.com/servil-software-factory/b3sum) | `b3sums` (`b3sum` CLI) and reproducible static Linux binaries | `0.16.0` (pre-1.0) | Split out of `BLAKE3` into its own repository so the CLI and libraries evolve and release cleanly; depends on `blake3-servil` and ships reproducible static Linux binaries alongside crates.io releases. |
+| **BLINCS** | [`servil-software-factory/blincs`](https://github.com/servil-software-factory/blincs) | `blincs`, `blincs-verify` (`#![no_std]` verifier) | `pre-1.0` (unreleased) | Stateless post-quantum signature scheme on BLAKE3 (`BLINCS-128`, `PID = 0x63`: `[7,8,16]` hypertree + FORS `16×2^10`, 6,520 B signatures, `#![forbid(unsafe_code)]` standalone `#![no_std]` verifier, deterministic signing with fault-injection hardening). Active pre-1.0 candidate on the path to `1.0` (`SECURITY.md`, `QUALITY.md`, cross-family simplicity & security audits); pre-1.0 APIs and parameters may still change before `1.0`. *(Repository was named `signet` until December 7, 2026.)* |
+| **jj-bolt** | [`servil-software-factory/jj-bolt`](https://github.com/servil-software-factory/jj-bolt) | `jj-bolt`, `jj-bolt-git` CLI | `0.2.0` (pre-1.0) | Transparent, zero-friction 256-bit BLAKE3 integrity for Jujutsu (`jj`), 100% wire-compatible with Official `git-bolt`'s frozen `git-bolt-blake3-v1` format (`#![forbid(unsafe_code)]`, single runtime dependency `git-bolt`). Active pre-1.0 candidate following Factory security reporting, CI conformance, and cross-family audit practices while pre-1.0 CLI UX settles ahead of `1.0`. |
 
 ### Infrastructure
 
@@ -72,9 +75,7 @@ Research prototypes, libraries, and tools under exploration. **We do not commit 
 
 | Project | Repository | What it is | Notes |
 |---|---|---|---|
-| **BLINCS** (Signet) | [`servil-software-factory/blincs`](https://github.com/servil-software-factory/blincs) | Rust and `#![no_std]` WASM implementation of BLINCS (`BLINCS-128-7x5`) stateless post-quantum signatures on BLAKE3; the repository was named `signet` until December 7, 2026 | Pre-1.0 experimental. |
 | **BLINCS-48-X reference** | [`servil-software-factory/blincs-48x-reference`](https://github.com/servil-software-factory/blincs-48x-reference) | The earlier `BLINCS-48-X` specification, teaching Rust reference, Lean 4 proofs, and security reductions paper; the repository was named `blincs` until December 7, 2026 | Experimental specification and proofs. |
-| **jj-bolt** | [`servil-software-factory/jj-bolt`](https://github.com/servil-software-factory/jj-bolt) | Transparent, zero-friction BLAKE3 integrity for Jujutsu (`jj`), 100% wire-compatible with `git-bolt` (no Git upgrade required) | Pre-1.0 experimental. |
 | **terraform-provider-gitbolt** | [`servil-software-factory/terraform-provider-gitbolt`](https://github.com/servil-software-factory/terraform-provider-gitbolt) | Terraform and OpenTofu Protocol v6 provider implementing `git-bolt-blake3-v1` verification and digest-bound identifiers (`<ref>+blake3-<64-hex>`) | Pre-1.0 experimental; pure-Go `blake3` + `git-bolt-blake3-v1` verified against `vectors/v1.json` and real OpenTofu E2E tests. |
 | **git-signet** | [`servil-software-factory/git-signet`](https://github.com/servil-software-factory/git-signet) | Invisible BLAKE3 tree/history binding and optional self-authenticating BLINCS signet IDs for Git | Pre-1.0 experimental. |
 | **hashset** | [`servil-software-factory/hashset`](https://github.com/servil-software-factory/hashset) | Compact, canonical, permissionlessly extensible multi-hash string format (English and Lean 4 specs with Python reference) | Experimental format and reference. |
@@ -114,7 +115,7 @@ These three standards apply to every public release announcement (GitHub Release
 ### We explicitly do NOT promise:
 - **No bug-free guarantee, and no implied independent human security audit** (unless a project's `QUALITY.md` explicitly names one).
 - **No backports to older releases** (support covers the latest release only).
-- **No support commitment for Experimental projects, Infrastructure repos, or pre-1.0 candidates** (pre-1.0 candidates like `BLAKE3-Servil 0.16.0` still receive active security fixes and advisories as we work toward `1.0`, while APIs may still change).
+- **No support commitment for Experimental projects, Infrastructure repos, or pre-1.0 candidates** (pre-1.0 candidates like `BLAKE3-Servil 0.17.0`, `b3sum`, `BLINCS`, and `jj-bolt` still receive active security fixes and advisories as we work toward `1.0`, while APIs may still change).
 - **No support for unlisted platforms** (we refuse unsupported builds rather than shipping untested targets).
 - **No contractual clock-time SLA:** we respond promptly on a best-effort basis.
 
