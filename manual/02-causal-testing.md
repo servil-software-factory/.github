@@ -60,7 +60,7 @@ Not every valid commit changes observable behavior on an existing API. Forcing a
 | **`fix` / `behavior`** (bug fix, edge-case fix, stricter panic/fail-stop contract, API retirement `compile_fail`) | Compiles on `BASE`, **fails at runtime (RED)** (or `compile_fail` doctest unexpectedly compiles on `BASE`) → **passes (GREEN)** on `HEAD`. | **Strict Red→Green Split Check REQUIRED.** |
 | **`api`** (brand-new public type, method, or changed signature) | `test_diff` references new symbols, so `BASE + test_diff` **fails to compile**. *(Warning: a compile error is NOT a semantic kill — even a test with zero assertions fails to compile on `BASE`!)* | **Diff line coverage** (every added non-comment code line executes under tests) **+ Rule 2 Semantic Fault Planting** (reviewer plants ≥2 semantic faults inside the new code and verifies tests fail). |
 | **`perf`** (pure optimization: identical outputs, faster execution or fewer calls) | Existing and new output tests stay **GREEN** on `BASE`. | **Arithmetic work/dispatch counter** (e.g., compression/kernel/allocation count test that fails RED on `BASE` and passes GREEN on `HEAD`) **and/or** native A/B timing check (`bench-hashes` / `tare`). |
-| **`refactor` / `docs` / `tools`** (deletion, internal cleanup, comments, non-shipped scripts) | Behavioral tests stay **GREEN** on both `BASE` and `HEAD`. | Existing suite stays green; if retiring/hiding an API, include a `compile_fail` doctest (which **is** strictly RED on `BASE` → GREEN on `HEAD`!); for tools, include planted-fault controls. |
+| **`refactor` / `docs` / `tools` / `ci`** (deletion, internal cleanup, comments, non-shipped scripts, workflow YAML) | Behavioral tests stay **GREEN** on both `BASE` and `HEAD`, or `BASE + test_diff` is compile-gated when refactoring renames/reshapes tested symbols while `HEAD` passes. | Existing suite stays green; if retiring/hiding an API, include a `compile_fail` doctest (which **is** strictly RED on `BASE` → GREEN on `HEAD`!); changes to verifier/gate code (`tools/verify/`, `tools/gen_*.py`, `tools/*.sh`, gate scripts) still require a runnable test target (pure `.github/workflows/*.yml` edits are exercised directly by GitHub Actions). |
 
 **Rule for agents:** Never write a meaningless or circular test just to turn `BASE` red. If your commit truly is `refactor` or `perf`, declare that honestly — and if it's a `fix` or `behavior` change, **always write the failing witness test first (real TDD), testing through the public API rather than new private `#[cfg(test)]` helpers wherever possible** so `BASE + test_diff` compiles cleanly and delivers a pure semantic `RED → GREEN` witness rather than a compile error. *(Empirical 24-commit back-test on `BLAKE3-Servil`, Nov 28, 2026: median 7.8 s/commit; 9/24 pure `RED → GREEN` witnesses and 9/24 compile-gated on `BASE` — several of which were real bug fixes whose test called a newly added private helper instead of the public API.)*
 
@@ -100,7 +100,7 @@ When authoring a commit as an AI agent:
 1. **Before writing the fix (TDD):** Write the smallest test that reproduces the bug, enforces the new contract, or verifies the API retirement (`compile_fail`). Run it on `BASE` and watch it fail (**RED**).
 2. **Check the 5 blind-spot rules:** Verify boundaries, independent oracle, negative/fail-stop path, positive control, and dispatch/work counters where relevant.
 3. **Implement the minimal fix** (Chapter 1: simplify/delete first, unwriteable invalid states).
-4. **Run the deterministic causal check** ([`cargo-causal`](https://github.com/servil-software-factory/cargo-causal) `--base origin/next`, or `tools/causal_check.py` where not yet migrated):
+4. **Run the deterministic causal check** ([`cargo-causal`](https://github.com/servil-software-factory/cargo-causal) `--base origin/next`):
    - Confirm the changed tests fail on `origin/next` (for `fix`/`behavior`) and flip green on `HEAD`.
    - Confirm full fast suites pass cleanly (`nextest`, `clippy`, `fmt`, doctests).
 5. **Run 1-round cross-family Rule 2 review** (`review-landing`): the reviewer plants 3–5 semantic faults and checks whether the tests kill them. Hold landing **only** for wrong result, UB/memory unsafety, crash/panic, hang/deadlock, or a real slowdown (>2%).
@@ -131,11 +131,13 @@ To let any Rust project (and any human or AI coding agent) adopt Causal Testing 
 # verify RED on BASE + test_diff and GREEN on HEAD using only affected tests.
 cargo causal --base origin/next
 
-# Explicit commit classification (or auto-inferred from git trailer `Causal-Mode:`):
+# Explicit commit classification (or auto-inferred from git trailer `Causal-Mode:`,
+# falling back to `CARGO_CAUSAL_PR_BODY` only when no commit in range has a trailer;
+# aliases: bug/behavior -> fix, feature -> api, docs/tools/ci -> refactor):
 cargo causal --mode fix       # strict RED (runtime failure or compile_fail) -> GREEN
 cargo causal --mode api       # new public API: allows compile error on BASE -> GREEN on HEAD
 cargo causal --mode perf      # allows no test diff, or verifies tests stay green
-cargo causal --mode refactor  # allows no test diff, or verifies compile_fail retirement witness
+cargo causal --mode refactor  # allows no test diff, compile-gated symbol reshape -> GREEN, or compile_fail witness
 
 # CI & runner options:
 cargo causal --json                # machine-readable JSON verdict for CI / landing gates
@@ -159,13 +161,13 @@ cargo causal --locked              # pass --locked to cargo test / cargo nextest
    - Runs only the changed/added tests using exact leaf matching (`test(/(^|::)name$/)` with `cargo nextest`, or `--list` + `--exact` with `cargo test`, plus `--doc` when doc fences changed), with Unix process-group timeout reaping.
    - Strictly separates `RUNTIME_FAIL`, `PASSED`, `COMPILE_ERROR`, `NO_TESTS_MATCHED`, `INFRA_ERROR`, and `TIMEOUT` so 0-test runner errors can never masquerade as a semantic RED witness.
 4. **`verdict` (Human + Agent + CI Reporter + Self-Test Controls):**
-   - Outputs human, `--json`, and Markdown (`--github-step-summary` / `--summary-file`) verdicts, backed by 11 end-to-end self-test scenarios and 5 planted-fault controls (`tools/controls.py`).
+   - Outputs human, `--json`, and Markdown (`--github-step-summary` / `--summary-file`) verdicts, backed by 19 end-to-end self-test scenarios (including Python unittest causal checks, verifier/gate guards, `CARGO_CAUSAL_PR_BODY` fallback, and refactor symbol-reshape handling) and 7 planted-fault controls (`tools/controls.py`).
 
 ### Milestones for `cargo-causal`
 
 1. **M0 (Done):** Validated `tools/causal_check.py` on `BLAKE3-Servil`, retired `tools/mutants/` (`-5,225` lines), and shipped `0.12.0`.
-2. **M1 & M2 (Done):** Built and shipped zero-dependency Rust [`servil-software-factory/cargo-causal`](https://github.com/servil-software-factory/cargo-causal) with multi-manifest sub-crate grouping, `-U1` context anchoring, exact `#[test]` extraction, `nextest`/`cargo test` support, `--json` / `--github-step-summary`, reproducible `.crate` packaging, 11 E2E self-tests, and 5 planted-fault controls; dogfooded across `BLAKE3`, `git-bolt`, and `jj-bolt`.
-3. **M3 (In progress):** Replace remaining per-repo Python prototypes (`tools/causal_check.py`) with `cargo-causal` across `servil-software-factory` repos, add optional `--coverage` / `--prune` support, and cut `cargo-causal 0.1.0` when ready.
+2. **M1 & M2 (Done):** Built and shipped zero-dependency Rust [`servil-software-factory/cargo-causal`](https://github.com/servil-software-factory/cargo-causal) with multi-manifest sub-crate grouping, `-U1` context anchoring, exact `#[test]` extraction, `nextest`/`cargo test`/Python `unittest` support, `--coverage`/`--lcov-file`, `--json` / `--github-step-summary`, reproducible `.crate` packaging, 19 E2E self-tests, and 7 planted-fault controls.
+3. **M3 (Done across active repos):** Migrated `BLAKE3`, `git-bolt`, `jj-bolt`, and `blincs` off duplicated Python prototypes onto `cargo-causal` (with `CARGO_CAUSAL_PR_BODY` fallback and refactor `COMPILE_ERROR` support); optional `--prune` and `0.1.0` tagging remain queued for release approval.
 
 ---
 
