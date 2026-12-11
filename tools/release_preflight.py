@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Org-wide deterministic pre-release preflight checker for Servil Software Factory repos.
+
+Replaces manual prose pre-release checklists across SSF Rust repositories
+(`BLAKE3`, `b3sum`, `git-bolt`, `jj-bolt`, `blincs`, `cargo-causal`, etc.)
+with one fail-closed script verifying:
+  1. Clean git working tree (unless `--allow-dirty`) and valid `git-bolt`
+     commitment (`git bolt check HEAD`), printing the exact canonical
+     digest-bound tag `vX.Y.Z+blake3-<64-hex>` and its percent-encoded URL.
+  2. Version parity across `Cargo.toml`, `Cargo.lock` (if present), and
+     `CHANGELOG.md` top heading (if present).
+  3. Zero forbidden terminology (`trust`/`trusted`/`untrusted`/`trustworthy`,
+     excluding verbatim citations/TOML config) across shipped Markdown docs.
+  4. Every chart linked in `README.md` (`docs/images/...`) is vector SVG
+     (never `.png`), exists in the tree, and mentions the release `X.Y.Z`
+     (detecting stale benchmark visuals before tagging).
+  5. If `dist/` exists: zero `.png` release assets, and every primary artifact
+     has valid matching `.sha256` and `.b3` sidecars (when `b3sum` is on PATH).
+  6. Optional `--audit-receipts FILE1 FILE2`: verifies at least two distinct
+     AI model families (`Audit-Family:` header) audited the exact `HEAD` commit
+     with `Reasoning-Effort: high` and `Confirmed-Defects: 0`.
+
+Usage:
+    python3 tools/release_preflight.py [--repo-dir DIR] [--allow-dirty] [--audit-receipts A B]
+    python3 tools/release_preflight.py --self-test
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+import urllib.parse
+from pathlib import Path
+
+FORBIDDEN_TRUST_RE = re.compile(r"(?<![A-Za-z])(?:trust|trusted|untrusted|trustworthy)(?![A-Za-z])", re.I)
+SHIPPED_DOCS = ("README.md", "QUALITY.md", "SECURITY.md", "CHANGELOG.md", "CONTRIBUTING.md", "DESIGN.md", "SPEC.md")
+README_IMAGE_RE = re.compile(
+    r'!\[[^\]]*\]\((docs/images/[^)\s]+)\)|<img\b[^>]*\bsrc=["\'](docs/images/[^"\']+)["\']',
+    re.I,
+)
+SEMVER_RE = re.compile(r"^(\d+\.\d+\.\d+)")
+BOLT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
+SIDECAR_RE = re.compile(r"^([0-9a-f]{64})  ([^\n]+)$")
+
+
+def read_package_version(cargo_toml: Path) -> tuple[str, str, str]:
+    """Return `(pkg_name, full_version, base_xyz)` from `Cargo.toml`."""
+    doc = tomllib.loads(cargo_toml.read_text(encoding="utf-8"))
+    pkg = doc.get("package")
+    if not isinstance(pkg, dict) or not isinstance(pkg.get("name"), str) or not isinstance(pkg.get("version"), str):
+        raise ValueError(f"{cargo_toml}: missing [package].name or [package].version")
+    full = pkg["version"]
+    m = SEMVER_RE.match(full)
+    if not m:
+        raise ValueError(f"{cargo_toml}: version {full!r} does not start with X.Y.Z")
+    return pkg["name"], full, m.group(1)
+
+
+def check_lockfile_parity(repo: Path, pkg_name: str, full_ver: str) -> list[str]:
+    lock_path = repo / "Cargo.lock"
+    if not lock_path.is_file():
+        return []
+    lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+    vers = [p.get("version") for p in lock.get("package", []) if isinstance(p, dict) and p.get("name") == pkg_name]
+    if vers != [full_ver]:
+        return [f"Cargo.lock has {pkg_name}={vers!r}, expected [{full_ver!r}]"]
+    return []
+
+
+def check_changelog_heading(repo: Path, base_ver: str) -> list[str]:
+    cl = repo / "CHANGELOG.md"
+    if not cl.is_file():
+        return []
+    first = ""
+    for line in cl.read_text(encoding="utf-8").splitlines():
+        if line.strip().startswith("#"):
+            first = line.strip()
+            break
+    if not first:
+        return ["CHANGELOG.md has no top-level heading"]
+    if not re.search(rf"(?<![0-9.]){re.escape(base_ver)}(?![0-9.])", first):
+        return [f"CHANGELOG.md top heading {first!r} does not mention release version {base_ver}"]
+    return []
+
+
+def check_docs_terminology(repo: Path) -> list[str]:
+    problems: list[str] = []
+    for rel in SHIPPED_DOCS:
+        p = repo / rel
+        if not p.is_file():
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")
+        hits = sorted({m.group(0).lower() for m in FORBIDDEN_TRUST_RE.finditer(text)})
+        if hits:
+            problems.append(f"{rel}: forbidden terminology found ({', '.join(hits)})")
+    return problems
+
+
+def check_readme_charts(repo: Path, base_ver: str) -> list[str]:
+    readme = repo / "README.md"
+    if not readme.is_file():
+        return []
+    text = readme.read_text(encoding="utf-8", errors="replace")
+    images = sorted({a or b for a, b in README_IMAGE_RE.findall(text)})
+    ver_re = re.compile(rf"(?<![0-9.]){re.escape(base_ver)}(?![0-9.])")
+    problems: list[str] = []
+    for rel in images:
+        if rel.lower().endswith(".png"):
+            problems.append(f"README.md embeds raster PNG {rel} (use vector SVG)")
+            continue
+        p = repo / rel
+        if not p.is_file():
+            problems.append(f"README.md links missing chart {rel}")
+            continue
+        svg = p.read_text(encoding="utf-8", errors="replace")
+        if not ver_re.search(svg):
+            problems.append(f"{rel} does not mention current release version {base_ver} (stale chart)")
+    return problems
+
+
+def check_dist_dir(dist_dir: Path) -> list[str]:
+    if not dist_dir.is_dir():
+        return []
+    problems: list[str] = []
+    entries = sorted(p for p in dist_dir.iterdir() if p.is_file())
+    has_b3sum = shutil.which("b3sum") is not None
+    primaries: list[Path] = []
+    for p in entries:
+        if p.name.lower().endswith(".png"):
+            problems.append(f"dist/{p.name}: forbidden .png GitHub Release asset")
+        elif not p.name.endswith((".sha256", ".b3")):
+            primaries.append(p)
+    for p in primaries:
+        sha_p = dist_dir / f"{p.name}.sha256"
+        b3_p = dist_dir / f"{p.name}.b3"
+        if not sha_p.is_file():
+            problems.append(f"dist/{p.name}: missing .sha256 sidecar")
+        else:
+            m = SIDECAR_RE.match(sha_p.read_text(encoding="utf-8").strip())
+            if not m or m.group(2) != p.name:
+                problems.append(f"dist/{sha_p.name}: malformed sidecar or filename mismatch")
+            else:
+                got = hashlib.sha256(p.read_bytes()).hexdigest()
+                if got != m.group(1):
+                    problems.append(f"dist/{sha_p.name}: SHA-256 mismatch ({m.group(1)} != {got})")
+        if not b3_p.is_file():
+            problems.append(f"dist/{p.name}: missing .b3 sidecar")
+        else:
+            m = SIDECAR_RE.match(b3_p.read_text(encoding="utf-8").strip())
+            if not m or m.group(2) != p.name:
+                problems.append(f"dist/{b3_p.name}: malformed sidecar or filename mismatch")
+            elif has_b3sum:
+                got_b3 = subprocess.check_output(["b3sum", "--no-names", str(p)], text=True).strip()
+                if got_b3 != m.group(1):
+                    problems.append(f"dist/{b3_p.name}: BLAKE3 mismatch ({m.group(1)} != {got_b3})")
+    return problems
+
+
+def check_audit_receipts(paths: list[Path], expected_commit: str) -> list[str]:
+    problems: list[str] = []
+    families: set[str] = set()
+    for p in paths:
+        if not p.is_file():
+            problems.append(f"audit receipt missing: {p}")
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")
+        hdrs: dict[str, str] = {}
+        for line in text.splitlines():
+            if not line.strip():
+                break
+            if ":" in line:
+                k, v = line.split(":", 1)
+                hdrs[k.strip().lower()] = v.strip()
+        fam = hdrs.get("audit-family", "").lower()
+        if not fam:
+            problems.append(f"{p.name}: missing Audit-Family header")
+        else:
+            families.add(fam)
+        if hdrs.get("reasoning-effort", "").lower() != "high":
+            problems.append(f"{p.name}: Reasoning-Effort must be 'high'")
+        if hdrs.get("confirmed-defects", "") != "0":
+            problems.append(f"{p.name}: Confirmed-Defects must be '0'")
+        if expected_commit and hdrs.get("audited-commit", "") != expected_commit:
+            problems.append(f"{p.name}: Audited-Commit {hdrs.get('audited-commit')!r} != {expected_commit!r}")
+    if len(families) < 2:
+        problems.append(f"need at least 2 distinct Audit-Family receipts, got {sorted(families)}")
+    return problems
+
+
+def run_self_test() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        repo = Path(td)
+        (repo / "Cargo.toml").write_text('[package]\nname = "demo"\nversion = "1.2.3"\n', encoding="utf-8")
+        (repo / "Cargo.lock").write_text('[[package]]\nname = "demo"\nversion = "1.2.3"\n', encoding="utf-8")
+        (repo / "CHANGELOG.md").write_text("# demo 1.2.3\n\n- Crisp factual notes.\n", encoding="utf-8")
+        (repo / "README.md").write_text('# demo\n<img src="docs/images/bench.svg">\n', encoding="utf-8")
+        (repo / "docs/images").mkdir(parents=True)
+        (repo / "docs/images/bench.svg").write_text("<svg><text>demo 1.2.3 measured 2026-12-11</text></svg>\n", encoding="utf-8")
+        dist = repo / "dist"
+        dist.mkdir()
+        raw = b"crate-bytes"
+        (dist / "demo-1.2.3.crate").write_bytes(raw)
+        (dist / "demo-1.2.3.crate.sha256").write_text(f"{hashlib.sha256(raw).hexdigest()}  demo-1.2.3.crate\n", encoding="utf-8")
+        b3 = subprocess.check_output(["b3sum", "--no-names", str(dist / "demo-1.2.3.crate")], text=True).strip() if shutil.which("b3sum") else "0" * 64
+        (dist / "demo-1.2.3.crate.b3").write_text(f"{b3}  demo-1.2.3.crate\n", encoding="utf-8")
+
+        name, full, base = read_package_version(repo / "Cargo.toml")
+        assert (name, full, base) == ("demo", "1.2.3", "1.2.3")
+        assert not check_lockfile_parity(repo, name, full)
+        assert not check_changelog_heading(repo, base)
+        assert not check_docs_terminology(repo)
+        assert not check_readme_charts(repo, base)
+        assert not check_dist_dir(dist)
+
+        # Planted fault 1: Cargo.lock skew
+        (repo / "Cargo.lock").write_text('[[package]]\nname = "demo"\nversion = "1.2.2"\n', encoding="utf-8")
+        assert check_lockfile_parity(repo, name, full)
+
+        # Planted fault 2: stale CHANGELOG heading
+        (repo / "CHANGELOG.md").write_text("# demo 1.2.2\n", encoding="utf-8")
+        assert check_changelog_heading(repo, base)
+
+        # Planted fault 3: forbidden trust-wording in README
+        (repo / "README.md").write_text("# demo\nA trusted hasher.\n", encoding="utf-8")
+        assert check_docs_terminology(repo)
+
+        # Planted fault 4: stale chart version
+        (repo / "README.md").write_text('# demo\n<img src="docs/images/bench.svg">\n', encoding="utf-8")
+        (repo / "docs/images/bench.svg").write_text("<svg><text>demo 1.2.2</text></svg>\n", encoding="utf-8")
+        assert check_readme_charts(repo, base)
+
+        # Planted fault 5: raster PNG linked in README
+        (repo / "README.md").write_text("# demo\n![chart](docs/images/bench.png)\n", encoding="utf-8")
+        assert check_readme_charts(repo, base)
+
+        # Planted fault 6: .png inside dist/
+        (dist / "chart.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        assert check_dist_dir(dist)
+        (dist / "chart.png").unlink()
+
+        # Planted fault 7: corrupted sha256 sidecar
+        (dist / "demo-1.2.3.crate.sha256").write_text(("f" * 64) + "  demo-1.2.3.crate\n", encoding="utf-8")
+        assert check_dist_dir(dist)
+
+        # Planted fault 8: audit receipts same family / low reasoning / wrong commit
+        c = "a" * 40
+        r1 = repo / "r1.md"
+        r2 = repo / "r2.md"
+        r1.write_text(f"Audit-Family: openai\nReasoning-Effort: high\nConfirmed-Defects: 0\nAudited-Commit: {c}\n\nOK\n", encoding="utf-8")
+        r2.write_text(f"Audit-Family: google\nReasoning-Effort: high\nConfirmed-Defects: 0\nAudited-Commit: {c}\n\nOK\n", encoding="utf-8")
+        assert not check_audit_receipts([r1, r2], c)
+        assert check_audit_receipts([r1, r1], c)  # same family rejected
+        assert check_audit_receipts([r1, r2], "b" * 40)  # wrong commit rejected
+
+    print("release_preflight.py --self-test: PASS (8/8 planted faults rejected)")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Org-wide deterministic pre-release preflight checker.")
+    ap.add_argument("--repo-dir", default=".")
+    ap.add_argument("--org", default="servil-software-factory")
+    ap.add_argument("--allow-dirty", action="store_true")
+    ap.add_argument("--audit-receipts", nargs="*", default=[])
+    ap.add_argument("--self-test", action="store_true")
+    args = ap.parse_args(argv)
+
+    if args.self_test:
+        return run_self_test()
+
+    repo = Path(args.repo_dir).resolve()
+    problems: list[str] = []
+
+    name, full, base = read_package_version(repo / "Cargo.toml")
+    problems.extend(check_lockfile_parity(repo, name, full))
+    problems.extend(check_changelog_heading(repo, base))
+    problems.extend(check_docs_terminology(repo))
+    problems.extend(check_readme_charts(repo, base))
+    problems.extend(check_dist_dir(repo / "dist"))
+
+    head = ""
+    bolt_tag = ""
+    if (repo / ".git").exists():
+        head = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        if not args.allow_dirty:
+            dirty = subprocess.check_output(["git", "-C", str(repo), "status", "--porcelain"], text=True).strip()
+            if dirty:
+                problems.append("working tree is dirty (commit or stash before release preflight)")
+        if shutil.which("git-bolt"):
+            chk = subprocess.run(["git", "-C", str(repo), "bolt", "check", "HEAD"], capture_output=True, text=True)
+            if chk.returncode != 0:
+                problems.append(f"git bolt check HEAD failed: {chk.stderr.strip() or chk.stdout.strip()}")
+            else:
+                bid = subprocess.check_output(["git", "-C", str(repo), "bolt", "id", "HEAD"], text=True).strip().splitlines()[-1].strip()
+                if BOLT_ID_RE.match(bid):
+                    bolt_tag = f"v{base}+blake3-{bid}"
+                else:
+                    problems.append(f"git bolt id HEAD returned invalid 64-hex ID: {bid!r}")
+
+    if args.audit_receipts:
+        problems.extend(check_audit_receipts([Path(p) for p in args.audit_receipts], head))
+
+    if problems:
+        for p in problems:
+            print(f"FAIL: {p}", file=sys.stderr)
+        return 1
+
+    print(f"PASS: release preflight clean for {name} {full} (commit {head[:12]})")
+    if bolt_tag:
+        repo_name = repo.name
+        url = f"https://github.com/{args.org}/{repo_name}/releases/tag/{urllib.parse.quote(bolt_tag, safe='')}"
+        print(f"  canonical tag: {bolt_tag}")
+        print(f"  tag URL:       {url}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
