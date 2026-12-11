@@ -262,10 +262,23 @@ def run_self_test() -> int:
     return 0
 
 
+def infer_repo_slug(repo: Path, default_org: str) -> tuple[str, str]:
+    """Infer `(org, repo_name)` from `origin` remote URL, falling back to directory name."""
+    try:
+        url = subprocess.check_output(["git", "-C", str(repo), "remote", "get-url", "origin"], text=True, stderr=subprocess.DEVNULL).strip()
+        m = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?$", url)
+        if m:
+            return m.group(1), m.group(2)
+    except Exception:
+        pass
+    return default_org, repo.name
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Org-wide deterministic pre-release preflight checker.")
     ap.add_argument("--repo-dir", default=".")
     ap.add_argument("--org", default="servil-software-factory")
+    ap.add_argument("--repo", help="GitHub repository name (default: inferred from git remote origin)")
     ap.add_argument("--allow-dirty", action="store_true")
     ap.add_argument("--audit-receipts", nargs="*", default=[])
     ap.add_argument("--self-test", action="store_true")
@@ -313,8 +326,10 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"PASS: release preflight clean for {name} {full} (commit {head[:12]})")
     if bolt_tag:
-        repo_name = repo.name
-        url = f"https://github.com/{args.org}/{repo_name}/releases/tag/{urllib.parse.quote(bolt_tag, safe='')}"
+        inferred_org, inferred_repo = infer_repo_slug(repo, args.org)
+        org = args.org if args.org != "servil-software-factory" else inferred_org
+        repo_name = args.repo or inferred_repo
+        url = f"https://github.com/{org}/{repo_name}/releases/tag/{urllib.parse.quote(bolt_tag, safe='')}"
         print(f"  canonical tag: {bolt_tag}")
         print(f"  tag URL:       {url}")
     return 0
