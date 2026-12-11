@@ -172,3 +172,7 @@ cargo causal --locked              # pass --locked to cargo test / cargo nextest
 ---
 
 *Related chapters:* [Chapter 1: Philosophy, Strategy, Style](01-philosophy.md) · [Values, tiers, and Official standards](../profile/README.md) · [BLAKE3 Quality Manual](https://github.com/servil-software-factory/BLAKE3/blob/next/docs/quality-manual.md)
+
+---
+
+*Next chapter:* [Chapter 3: Supply-Chain Defenses (`03-supply-chain.md`)](03-supply-chain.md)
