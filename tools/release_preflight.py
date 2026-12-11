@@ -29,10 +29,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
+import json
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 import urllib.parse
@@ -45,6 +48,7 @@ README_IMAGE_RE = re.compile(
     re.I,
 )
 SEMVER_RE = re.compile(r"^(\d+\.\d+\.\d+)")
+SHA1_RE = re.compile(r"^[0-9a-f]{40}$")
 BOLT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 SIDECAR_RE = re.compile(r"^([0-9a-f]{64})  ([^\n]+)$")
 CANONICAL_AUDIT_FAMILIES = frozenset({"anthropic", "openai", "google", "meta", "mistral", "deepseek", "xai"})
@@ -68,6 +72,12 @@ def read_package_version(cargo_toml: Path) -> tuple[str | None, str, str]:
     if not m:
         raise ValueError(f"{cargo_toml}: version {raw_ver!r} does not start with X.Y.Z")
     return pkg_name, raw_ver, m.group(1)
+
+
+def check_release_version(full_ver: str, *, allow_dev: bool = False) -> list[str]:
+    if not allow_dev and re.search(r"(?:\+|-)(?:dev)(?:$|[^A-Za-z0-9])", full_ver, re.I):
+        return [f"Cargo.toml version {full_ver!r} is a development build (stamp release version before tagging, or pass --allow-dev)"]
+    return []
 
 
 def check_lockfile_parity(repo: Path, pkg_name: str | None, full_ver: str) -> list[str]:
@@ -139,13 +149,49 @@ def check_readme_charts(repo: Path, base_ver: str) -> list[str]:
         if not p.is_file():
             problems.append(f"README.md links missing chart {rel}")
             continue
+        sidecar_json = p.with_suffix(".json")
+        chart_tool = repo / "tools" / "readme_chart.py"
+        if sidecar_json.is_file() and chart_tool.is_file():
+            chk = subprocess.run(
+                [sys.executable, str(chart_tool), "--check", str(sidecar_json)],
+                cwd=str(repo),
+                capture_output=True,
+                text=True,
+            )
+            if chk.returncode != 0:
+                problems.append(f"{rel}: readme_chart.py --check failed: {(chk.stderr or chk.stdout).strip()}")
+            continue
         svg = p.read_text(encoding="utf-8", errors="replace")
         if not ver_re.search(svg):
             problems.append(f"{rel} does not mention current release version {base_ver} (stale chart)")
     return problems
 
 
-def check_dist_dir(dist_dir: Path, *, require_b3sum: bool = True) -> list[str]:
+def check_crate_vcs_info(crate_path: Path, expected_commit: str = "") -> list[str]:
+    """Verify a `.crate` tarball embeds clean `.cargo_vcs_info.json` matching `expected_commit`."""
+    try:
+        with tarfile.open(crate_path, "r:gz") as tf:
+            vcs_members = [m for m in tf.getmembers() if m.name.endswith("/.cargo_vcs_info.json") and m.isfile()]
+            if not vcs_members:
+                return [f"dist/{crate_path.name}: missing .cargo_vcs_info.json (repackage from a clean git checkout with .git intact)"]
+            f = tf.extractfile(vcs_members[0])
+            if f is None:
+                return [f"dist/{crate_path.name}: unreadable .cargo_vcs_info.json"]
+            info = json.loads(f.read().decode("utf-8"))
+    except (tarfile.TarError, OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+        return [f"dist/{crate_path.name}: invalid .crate archive or .cargo_vcs_info.json ({e})"]
+    git_info = info.get("git") if isinstance(info, dict) else None
+    sha1 = git_info.get("sha1") if isinstance(git_info, dict) else None
+    if not isinstance(sha1, str) or not SHA1_RE.match(sha1):
+        return [f"dist/{crate_path.name}: .cargo_vcs_info.json has invalid git.sha1 {sha1!r}"]
+    if expected_commit and sha1 != expected_commit:
+        return [f"dist/{crate_path.name}: .cargo_vcs_info.json git.sha1 {sha1} != HEAD {expected_commit}"]
+    if isinstance(git_info, dict) and git_info.get("dirty"):
+        return [f"dist/{crate_path.name}: .cargo_vcs_info.json reports dirty working tree"]
+    return []
+
+
+def check_dist_dir(dist_dir: Path, *, require_b3sum: bool = True, expected_commit: str = "") -> list[str]:
     if not dist_dir.is_dir():
         return []
     dist_root = dist_dir.resolve()
@@ -191,6 +237,8 @@ def check_dist_dir(dist_dir: Path, *, require_b3sum: bool = True) -> list[str]:
                 got_b3 = subprocess.check_output(["b3sum", "--no-names", str(p)], text=True).strip()
                 if got_b3 != m.group(1):
                     problems.append(f"dist/{b3_p.name}: BLAKE3 mismatch ({m.group(1)} != {got_b3})")
+        if p.name.endswith(".crate"):
+            problems.extend(check_crate_vcs_info(p, expected_commit=expected_commit))
     return problems
 
 
@@ -227,9 +275,27 @@ def check_audit_receipts(paths: list[Path], expected_commit: str) -> list[str]:
     return problems
 
 
+def _make_test_crate(path: Path, stem: str, vcs_info: dict | None) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        cargo_bytes = b'[package]\nname = "demo"\nversion = "1.2.3"\n'
+        ti = tarfile.TarInfo(f"{stem}/Cargo.toml")
+        ti.size = len(cargo_bytes)
+        tf.addfile(ti, io.BytesIO(cargo_bytes))
+        if vcs_info is not None:
+            vb = json.dumps(vcs_info).encode("utf-8")
+            ti2 = tarfile.TarInfo(f"{stem}/.cargo_vcs_info.json")
+            ti2.size = len(vb)
+            tf.addfile(ti2, io.BytesIO(vb))
+    data = buf.getvalue()
+    path.write_bytes(data)
+    return data
+
+
 def run_self_test() -> int:
     with tempfile.TemporaryDirectory() as td:
         repo = Path(td)
+        c = "a" * 40
         (repo / "Cargo.toml").write_text('[package]\nname = "demo"\nversion = "1.2.3"\n', encoding="utf-8")
         (repo / "Cargo.lock").write_text('[[package]]\nname = "demo"\nversion = "1.2.3"\n', encoding="utf-8")
         (repo / "CHANGELOG.md").write_text("# demo 1.2.3\n\n- Crisp factual notes.\n", encoding="utf-8")
@@ -238,20 +304,20 @@ def run_self_test() -> int:
         (repo / "docs/images/bench.svg").write_text("<svg><text>demo 1.2.3 measured 2026-12-11</text></svg>\n", encoding="utf-8")
         dist = repo / "dist"
         dist.mkdir()
-        raw = b"crate-bytes"
-        (dist / "demo-1.2.3.crate").write_bytes(raw)
+        raw = _make_test_crate(dist / "demo-1.2.3.crate", "demo-1.2.3", {"git": {"sha1": c}})
         (dist / "demo-1.2.3.crate.sha256").write_text(f"{hashlib.sha256(raw).hexdigest()}  demo-1.2.3.crate\n", encoding="utf-8")
         b3 = subprocess.check_output(["b3sum", "--no-names", str(dist / "demo-1.2.3.crate")], text=True).strip() if shutil.which("b3sum") else "0" * 64
         (dist / "demo-1.2.3.crate.b3").write_text(f"{b3}  demo-1.2.3.crate\n", encoding="utf-8")
 
         name, full, base = read_package_version(repo / "Cargo.toml")
         assert (name, full, base) == ("demo", "1.2.3", "1.2.3")
+        assert not check_release_version(full)
         assert not check_lockfile_parity(repo, name, full)
         assert not check_changelog_heading(repo, base)
         assert not check_docs_terminology(repo)
         assert not check_readme_charts(repo, base)
         has_b3 = shutil.which("b3sum") is not None
-        assert not check_dist_dir(dist, require_b3sum=has_b3)
+        assert not check_dist_dir(dist, require_b3sum=has_b3, expected_commit=c)
 
         # Planted fault 1: Cargo.lock skew
         (repo / "Cargo.lock").write_text('[[package]]\nname = "demo"\nversion = "1.2.2"\n', encoding="utf-8")
@@ -303,12 +369,26 @@ def run_self_test() -> int:
         assert check_audit_receipts([r1, r2], "")  # missing HEAD rejected
         assert check_audit_receipts([r1, r2], "b" * 40)  # wrong commit rejected
 
+        # Planted fault 9: +dev version rejected unless --allow-dev
+        assert check_release_version("1.2.3+dev")
+        assert not check_release_version("1.2.3+dev", allow_dev=True)
+
+        # Planted fault 10: .crate missing .cargo_vcs_info.json, wrong commit, or dirty tree
+        bad_crate = dist / "bad.crate"
+        _make_test_crate(bad_crate, "bad-1.2.3", None)
+        assert check_crate_vcs_info(bad_crate, expected_commit=c)
+        _make_test_crate(bad_crate, "bad-1.2.3", {"git": {"sha1": "b" * 40}})
+        assert check_crate_vcs_info(bad_crate, expected_commit=c)
+        _make_test_crate(bad_crate, "bad-1.2.3", {"git": {"sha1": c, "dirty": True}})
+        assert check_crate_vcs_info(bad_crate, expected_commit=c)
+        bad_crate.unlink()
+
         # Workspace-inherited manifest support
         ws = repo / "ws.toml"
         ws.write_text('[workspace.package]\nversion = "2.0.0"\n[package]\nname = "ws-crate"\nversion.workspace = true\n', encoding="utf-8")
         assert read_package_version(ws) == ("ws-crate", "2.0.0", "2.0.0")
 
-    print("release_preflight.py --self-test: PASS (10/10 planted faults rejected)")
+    print("release_preflight.py --self-test: PASS (12/12 planted faults rejected)")
     return 0
 
 
@@ -330,6 +410,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--org", default="servil-software-factory")
     ap.add_argument("--repo", help="GitHub repository name (default: inferred from git remote origin)")
     ap.add_argument("--allow-dirty", action="store_true")
+    ap.add_argument("--allow-dev", action="store_true")
     ap.add_argument("--audit-receipts", nargs="*", default=[])
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args(argv)
@@ -339,13 +420,6 @@ def main(argv: list[str] | None = None) -> int:
 
     repo = Path(args.repo_dir).resolve()
     problems: list[str] = []
-
-    name, full, base = read_package_version(repo / "Cargo.toml")
-    problems.extend(check_lockfile_parity(repo, name, full))
-    problems.extend(check_changelog_heading(repo, base))
-    problems.extend(check_docs_terminology(repo))
-    problems.extend(check_readme_charts(repo, base))
-    problems.extend(check_dist_dir(repo / "dist"))
 
     head = ""
     bolt_tag = ""
@@ -362,9 +436,17 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 bid = subprocess.check_output(["git", "-C", str(repo), "bolt", "id", "HEAD"], text=True).strip().splitlines()[-1].strip()
                 if BOLT_ID_RE.match(bid):
-                    bolt_tag = f"v{base}+blake3-{bid}"
+                    bolt_tag = f"v{read_package_version(repo / 'Cargo.toml')[2]}+blake3-{bid}"
                 else:
                     problems.append(f"git bolt id HEAD returned invalid 64-hex ID: {bid!r}")
+
+    name, full, base = read_package_version(repo / "Cargo.toml")
+    problems.extend(check_release_version(full, allow_dev=args.allow_dev))
+    problems.extend(check_lockfile_parity(repo, name, full))
+    problems.extend(check_changelog_heading(repo, base))
+    problems.extend(check_docs_terminology(repo))
+    problems.extend(check_readme_charts(repo, base))
+    problems.extend(check_dist_dir(repo / "dist", expected_commit="" if args.allow_dirty else head))
 
     if args.audit_receipts:
         problems.extend(check_audit_receipts([Path(p) for p in args.audit_receipts], head))
