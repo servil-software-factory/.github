@@ -85,15 +85,20 @@ def check_changelog_heading(repo: Path, base_ver: str) -> list[str]:
     cl = repo / "CHANGELOG.md"
     if not cl.is_file():
         return []
-    first = ""
-    for line in cl.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            first = line.strip()
-            break
+    lines = [ln.strip() for ln in cl.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    if not lines:
+        return ["CHANGELOG.md is empty"]
+    first = lines[0]
     if not first.startswith("# "):
         return [f"CHANGELOG.md must begin with an H1 ('# ...') heading (found {first!r})"]
-    if not re.search(rf"(?<![0-9.]){re.escape(base_ver)}(?![0-9.])", first):
-        return [f"CHANGELOG.md top heading {first!r} does not mention release version {base_ver}"]
+    target_heading = first
+    if first.lower() == "# changelog":
+        h2 = next((ln for ln in lines[1:] if ln.startswith("## ")), None)
+        if h2 is None:
+            return ["CHANGELOG.md has '# Changelog' banner but no '## <version>' section"]
+        target_heading = h2
+    if not re.search(rf"(?<![0-9.]){re.escape(base_ver)}(?![0-9.])", target_heading):
+        return [f"CHANGELOG.md top release heading {target_heading!r} does not mention release version {base_ver}"]
     return []
 
 
@@ -252,9 +257,13 @@ def run_self_test() -> int:
         (repo / "Cargo.lock").write_text('[[package]]\nname = "demo"\nversion = "1.2.2"\n', encoding="utf-8")
         assert check_lockfile_parity(repo, name, full)
 
-        # Planted fault 2: stale / non-H1 CHANGELOG heading
+        # Planted fault 2: stale / non-H1 / Keep-a-Changelog Unreleased heading
         (repo / "CHANGELOG.md").write_text("## demo 1.2.3\n", encoding="utf-8")
         assert check_changelog_heading(repo, base)
+        (repo / "CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n", encoding="utf-8")
+        assert check_changelog_heading(repo, base)
+        (repo / "CHANGELOG.md").write_text("# Changelog\n\n## [1.2.3] - 2026-12-11\n", encoding="utf-8")
+        assert not check_changelog_heading(repo, base)
 
         # Planted fault 3: forbidden trust-wording in README
         (repo / "README.md").write_text("# demo\nA trusted hasher.\n", encoding="utf-8")
