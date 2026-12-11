@@ -47,24 +47,32 @@ README_IMAGE_RE = re.compile(
 SEMVER_RE = re.compile(r"^(\d+\.\d+\.\d+)")
 BOLT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 SIDECAR_RE = re.compile(r"^([0-9a-f]{64})  ([^\n]+)$")
+CANONICAL_AUDIT_FAMILIES = frozenset({"anthropic", "openai", "google", "meta", "mistral", "deepseek", "xai"})
 
 
-def read_package_version(cargo_toml: Path) -> tuple[str, str, str]:
-    """Return `(pkg_name, full_version, base_xyz)` from `Cargo.toml`."""
+def read_package_version(cargo_toml: Path) -> tuple[str | None, str, str]:
+    """Return `(pkg_name_or_None, full_version, base_xyz)` from `Cargo.toml`
+    (supporting both `[package]` and `[workspace.package]` / `version.workspace = true`)."""
     doc = tomllib.loads(cargo_toml.read_text(encoding="utf-8"))
     pkg = doc.get("package")
-    if not isinstance(pkg, dict) or not isinstance(pkg.get("name"), str) or not isinstance(pkg.get("version"), str):
-        raise ValueError(f"{cargo_toml}: missing [package].name or [package].version")
-    full = pkg["version"]
-    m = SEMVER_RE.match(full)
+    ws_pkg = (doc.get("workspace") or {}).get("package") if isinstance(doc.get("workspace"), dict) else None
+    pkg_name = pkg.get("name") if isinstance(pkg, dict) and isinstance(pkg.get("name"), str) else None
+    raw_ver = pkg.get("version") if isinstance(pkg, dict) else None
+    if isinstance(raw_ver, dict) and raw_ver.get("workspace") is True:
+        raw_ver = ws_pkg.get("version") if isinstance(ws_pkg, dict) else None
+    if raw_ver is None and isinstance(ws_pkg, dict):
+        raw_ver = ws_pkg.get("version")
+    if not isinstance(raw_ver, str):
+        raise ValueError(f"{cargo_toml}: missing [package].version or [workspace.package].version")
+    m = SEMVER_RE.match(raw_ver)
     if not m:
-        raise ValueError(f"{cargo_toml}: version {full!r} does not start with X.Y.Z")
-    return pkg["name"], full, m.group(1)
+        raise ValueError(f"{cargo_toml}: version {raw_ver!r} does not start with X.Y.Z")
+    return pkg_name, raw_ver, m.group(1)
 
 
-def check_lockfile_parity(repo: Path, pkg_name: str, full_ver: str) -> list[str]:
+def check_lockfile_parity(repo: Path, pkg_name: str | None, full_ver: str) -> list[str]:
     lock_path = repo / "Cargo.lock"
-    if not lock_path.is_file():
+    if not lock_path.is_file() or pkg_name is None:
         return []
     lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     vers = [p.get("version") for p in lock.get("package", []) if isinstance(p, dict) and p.get("name") == pkg_name]
@@ -79,11 +87,11 @@ def check_changelog_heading(repo: Path, base_ver: str) -> list[str]:
         return []
     first = ""
     for line in cl.read_text(encoding="utf-8").splitlines():
-        if line.strip().startswith("#"):
+        if line.strip():
             first = line.strip()
             break
-    if not first:
-        return ["CHANGELOG.md has no top-level heading"]
+    if not first.startswith("# "):
+        return [f"CHANGELOG.md must begin with an H1 ('# ...') heading (found {first!r})"]
     if not re.search(rf"(?<![0-9.]){re.escape(base_ver)}(?![0-9.])", first):
         return [f"CHANGELOG.md top heading {first!r} does not mention release version {base_ver}"]
     return []
@@ -106,15 +114,23 @@ def check_readme_charts(repo: Path, base_ver: str) -> list[str]:
     readme = repo / "README.md"
     if not readme.is_file():
         return []
+    repo_root = repo.resolve()
     text = readme.read_text(encoding="utf-8", errors="replace")
     images = sorted({a or b for a, b in README_IMAGE_RE.findall(text)})
     ver_re = re.compile(rf"(?<![0-9.]){re.escape(base_ver)}(?![0-9.])")
     problems: list[str] = []
     for rel in images:
-        if rel.lower().endswith(".png"):
-            problems.append(f"README.md embeds raster PNG {rel} (use vector SVG)")
+        if not rel.lower().endswith(".svg"):
+            problems.append(f"README.md embeds non-SVG chart {rel} (use vector .svg)")
             continue
         p = repo / rel
+        if p.is_symlink():
+            problems.append(f"README.md chart {rel} must not be a symlink")
+            continue
+        resolved = p.resolve()
+        if not resolved.is_relative_to(repo_root):
+            problems.append(f"README.md chart {rel} escapes repository root")
+            continue
         if not p.is_file():
             problems.append(f"README.md links missing chart {rel}")
             continue
@@ -124,23 +140,34 @@ def check_readme_charts(repo: Path, base_ver: str) -> list[str]:
     return problems
 
 
-def check_dist_dir(dist_dir: Path) -> list[str]:
+def check_dist_dir(dist_dir: Path, *, require_b3sum: bool = True) -> list[str]:
     if not dist_dir.is_dir():
         return []
+    dist_root = dist_dir.resolve()
     problems: list[str] = []
-    entries = sorted(p for p in dist_dir.iterdir() if p.is_file())
+    entries = sorted(dist_dir.iterdir())
     has_b3sum = shutil.which("b3sum") is not None
     primaries: list[Path] = []
     for p in entries:
+        if p.is_symlink():
+            problems.append(f"dist/{p.name}: symlinks are not permitted in dist/")
+            continue
+        if not p.resolve().is_relative_to(dist_root):
+            problems.append(f"dist/{p.name}: escapes dist/")
+            continue
+        if not p.is_file():
+            continue
         if p.name.lower().endswith(".png"):
             problems.append(f"dist/{p.name}: forbidden .png GitHub Release asset")
         elif not p.name.endswith((".sha256", ".b3")):
             primaries.append(p)
+    if primaries and require_b3sum and not has_b3sum:
+        problems.append("b3sum is required on PATH to verify dist/*.b3 sidecars")
     for p in primaries:
         sha_p = dist_dir / f"{p.name}.sha256"
         b3_p = dist_dir / f"{p.name}.b3"
-        if not sha_p.is_file():
-            problems.append(f"dist/{p.name}: missing .sha256 sidecar")
+        if sha_p.is_symlink() or not sha_p.is_file():
+            problems.append(f"dist/{p.name}: missing regular .sha256 sidecar")
         else:
             m = SIDECAR_RE.match(sha_p.read_text(encoding="utf-8").strip())
             if not m or m.group(2) != p.name:
@@ -149,8 +176,8 @@ def check_dist_dir(dist_dir: Path) -> list[str]:
                 got = hashlib.sha256(p.read_bytes()).hexdigest()
                 if got != m.group(1):
                     problems.append(f"dist/{sha_p.name}: SHA-256 mismatch ({m.group(1)} != {got})")
-        if not b3_p.is_file():
-            problems.append(f"dist/{p.name}: missing .b3 sidecar")
+        if b3_p.is_symlink() or not b3_p.is_file():
+            problems.append(f"dist/{p.name}: missing regular .b3 sidecar")
         else:
             m = SIDECAR_RE.match(b3_p.read_text(encoding="utf-8").strip())
             if not m or m.group(2) != p.name:
@@ -164,6 +191,8 @@ def check_dist_dir(dist_dir: Path) -> list[str]:
 
 def check_audit_receipts(paths: list[Path], expected_commit: str) -> list[str]:
     problems: list[str] = []
+    if not expected_commit:
+        return ["audit receipts require a resolvable git HEAD commit"]
     families: set[str] = set()
     for p in paths:
         if not p.is_file():
@@ -178,15 +207,15 @@ def check_audit_receipts(paths: list[Path], expected_commit: str) -> list[str]:
                 k, v = line.split(":", 1)
                 hdrs[k.strip().lower()] = v.strip()
         fam = hdrs.get("audit-family", "").lower()
-        if not fam:
-            problems.append(f"{p.name}: missing Audit-Family header")
+        if fam not in CANONICAL_AUDIT_FAMILIES:
+            problems.append(f"{p.name}: Audit-Family {fam!r} not in canonical set {sorted(CANONICAL_AUDIT_FAMILIES)}")
         else:
             families.add(fam)
         if hdrs.get("reasoning-effort", "").lower() != "high":
             problems.append(f"{p.name}: Reasoning-Effort must be 'high'")
         if hdrs.get("confirmed-defects", "") != "0":
             problems.append(f"{p.name}: Confirmed-Defects must be '0'")
-        if expected_commit and hdrs.get("audited-commit", "") != expected_commit:
+        if hdrs.get("audited-commit", "") != expected_commit:
             problems.append(f"{p.name}: Audited-Commit {hdrs.get('audited-commit')!r} != {expected_commit!r}")
     if len(families) < 2:
         problems.append(f"need at least 2 distinct Audit-Family receipts, got {sorted(families)}")
@@ -216,14 +245,15 @@ def run_self_test() -> int:
         assert not check_changelog_heading(repo, base)
         assert not check_docs_terminology(repo)
         assert not check_readme_charts(repo, base)
-        assert not check_dist_dir(dist)
+        has_b3 = shutil.which("b3sum") is not None
+        assert not check_dist_dir(dist, require_b3sum=has_b3)
 
         # Planted fault 1: Cargo.lock skew
         (repo / "Cargo.lock").write_text('[[package]]\nname = "demo"\nversion = "1.2.2"\n', encoding="utf-8")
         assert check_lockfile_parity(repo, name, full)
 
-        # Planted fault 2: stale CHANGELOG heading
-        (repo / "CHANGELOG.md").write_text("# demo 1.2.2\n", encoding="utf-8")
+        # Planted fault 2: stale / non-H1 CHANGELOG heading
+        (repo / "CHANGELOG.md").write_text("## demo 1.2.3\n", encoding="utf-8")
         assert check_changelog_heading(repo, base)
 
         # Planted fault 3: forbidden trust-wording in README
@@ -235,30 +265,41 @@ def run_self_test() -> int:
         (repo / "docs/images/bench.svg").write_text("<svg><text>demo 1.2.2</text></svg>\n", encoding="utf-8")
         assert check_readme_charts(repo, base)
 
-        # Planted fault 5: raster PNG linked in README
-        (repo / "README.md").write_text("# demo\n![chart](docs/images/bench.png)\n", encoding="utf-8")
+        # Planted fault 5: non-SVG (.jpg) & path traversal escape in README
+        (repo / "README.md").write_text("# demo\n![chart](docs/images/bench.jpg)\n", encoding="utf-8")
+        assert check_readme_charts(repo, base)
+        (repo / "README.md").write_text("# demo\n![chart](docs/images/../../outside.svg)\n", encoding="utf-8")
         assert check_readme_charts(repo, base)
 
         # Planted fault 6: .png inside dist/
         (dist / "chart.png").write_bytes(b"\x89PNG\r\n\x1a\n")
-        assert check_dist_dir(dist)
+        assert check_dist_dir(dist, require_b3sum=has_b3)
         (dist / "chart.png").unlink()
 
         # Planted fault 7: corrupted sha256 sidecar
         (dist / "demo-1.2.3.crate.sha256").write_text(("f" * 64) + "  demo-1.2.3.crate\n", encoding="utf-8")
-        assert check_dist_dir(dist)
+        assert check_dist_dir(dist, require_b3sum=has_b3)
 
-        # Planted fault 8: audit receipts same family / low reasoning / wrong commit
+        # Planted fault 8: audit receipts non-canonical family / same family / empty commit / wrong commit
         c = "a" * 40
         r1 = repo / "r1.md"
         r2 = repo / "r2.md"
+        r3 = repo / "r3.md"
         r1.write_text(f"Audit-Family: openai\nReasoning-Effort: high\nConfirmed-Defects: 0\nAudited-Commit: {c}\n\nOK\n", encoding="utf-8")
         r2.write_text(f"Audit-Family: google\nReasoning-Effort: high\nConfirmed-Defects: 0\nAudited-Commit: {c}\n\nOK\n", encoding="utf-8")
+        r3.write_text(f"Audit-Family: openai-gpt5\nReasoning-Effort: high\nConfirmed-Defects: 0\nAudited-Commit: {c}\n\nOK\n", encoding="utf-8")
         assert not check_audit_receipts([r1, r2], c)
-        assert check_audit_receipts([r1, r1], c)  # same family rejected
+        assert check_audit_receipts([r1, r1], c)
+        assert check_audit_receipts([r1, r3], c)  # spoofed non-canonical family rejected
+        assert check_audit_receipts([r1, r2], "")  # missing HEAD rejected
         assert check_audit_receipts([r1, r2], "b" * 40)  # wrong commit rejected
 
-    print("release_preflight.py --self-test: PASS (8/8 planted faults rejected)")
+        # Workspace-inherited manifest support
+        ws = repo / "ws.toml"
+        ws.write_text('[workspace.package]\nversion = "2.0.0"\n[package]\nname = "ws-crate"\nversion.workspace = true\n', encoding="utf-8")
+        assert read_package_version(ws) == ("ws-crate", "2.0.0", "2.0.0")
+
+    print("release_preflight.py --self-test: PASS (10/10 planted faults rejected)")
     return 0
 
 
