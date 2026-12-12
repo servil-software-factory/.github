@@ -377,7 +377,6 @@ jobs:
               bolt_bin: str,
               pr_number: int,
               base_ref: str,
-              expected_base_sha: str,
               expected_head_sha: str,
               title: str,
               commenter: str,
@@ -402,11 +401,8 @@ jobs:
                   token=token,
                   server_url=server_url,
               )
+              # The PR API's base.sha can lag a direct push; merge against the fetched ref instead.
               live_base = run_git(bare_dir, ["rev-parse", "refs/heads/pr-base"]).stdout.strip().lower()
-              if live_base != expected_base_sha.lower():
-                  raise RuntimeError(
-                      f"base branch `{base_ref}` moved concurrently (expected {expected_base_sha[:12]}, fetched {live_base[:12]}); re-run `/bolt-merge`"
-                  )
               live_head = run_git(bare_dir, ["rev-parse", "refs/heads/pr-head"]).stdout.strip().lower()
               if live_head != expected_head_sha.lower():
                   raise RuntimeError(
@@ -418,7 +414,7 @@ jobs:
                   bolt_bin,
                   pr_number,
                   base_ref,
-                  expected_base_sha.lower(),
+                  live_base,
                   expected_head_sha.lower(),
                   title,
                   commenter,
@@ -426,14 +422,14 @@ jobs:
               )
               before_push()
               # Atomic CAS + guaranteed fast-forward push: `stamped_commit_sha`'s first parent is
-              # `expected_base_sha`, so `--force-with-lease` refuses BOTH forward advances AND backward
+              # `live_base`, so `--force-with-lease` refuses BOTH forward advances AND backward
               # resets of `refs/heads/<base_ref>`.
               run_git(
                   bare_dir,
                   [
                       "push",
                       "--quiet",
-                      f"--force-with-lease=refs/heads/{base_ref}:{expected_base_sha.lower()}",
+                      f"--force-with-lease=refs/heads/{base_ref}:{live_base}",
                       "--",
                       remote,
                       f"{res['stamped_commit_sha']}:refs/heads/{base_ref}",
@@ -494,7 +490,6 @@ jobs:
                   pr = gh_api(api_base, token, "GET", f"/repos/{repo}/pulls/{pr_number}")
                   validate_pr_mergeable(pr, pinned_sha)
                   base_ref = pr["base"]["ref"]
-                  base_sha = pr["base"]["sha"].lower()
                   head_sha = pr["head"]["sha"].lower()
                   server_url = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
                   if not server_url.startswith("https://"):
@@ -504,8 +499,8 @@ jobs:
                   def recheck() -> None:
                       live = gh_api(api_base, token, "GET", f"/repos/{repo}/pulls/{pr_number}")
                       validate_pr_mergeable(live, head_sha)
-                      if live["base"]["ref"] != base_ref or live["base"]["sha"].lower() != base_sha:
-                          raise RuntimeError(f"pull request #{pr_number} base changed while preparing merge; re-run `/bolt-merge`")
+                      if live["base"]["ref"] != base_ref:
+                          raise RuntimeError(f"pull request #{pr_number} target branch changed while preparing merge; re-run `/bolt-merge`")
 
                   with tempfile.TemporaryDirectory(prefix="bolt-merge-") as tmp:
                       res = execute_merge_against_remote(
@@ -515,7 +510,6 @@ jobs:
                           bolt_bin,
                           pr_number,
                           base_ref,
-                          base_sha,
                           head_sha,
                           pr.get("title", ""),
                           commenter,

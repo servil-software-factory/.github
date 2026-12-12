@@ -104,6 +104,15 @@ class BoltMergeUnitTests(unittest.TestCase):
             head_sha = git(work, "rev-parse", "HEAD")
             git(work, "push", "-q", "origin", "HEAD:refs/pull/10/head")
 
+            # A direct push advances the base branch after the PR branch was created.
+            git(work, "checkout", "-q", "main")
+            (work / "direct-push.txt").write_text("new base tip\n")
+            git(work, "add", "direct-push.txt")
+            git(work, "commit", "-q", "-m", "direct push to main")
+            direct_base_sha = git(work, "rev-parse", "HEAD")
+            git(work, "push", "-q", "origin", "main:refs/heads/main")
+            git(work, "checkout", "-q", "pr-1")
+
             # 1. `/bolt-merge` creates verified 2-parent stamped merge commit & pushes FF
             res = bm.execute_merge_against_remote(
                 root / "stage1.git",
@@ -112,7 +121,6 @@ class BoltMergeUnitTests(unittest.TestCase):
                 bolt_bin,
                 10,
                 "main",
-                base_sha,
                 head_sha,
                 "Add feat.txt",
                 "alice",
@@ -121,7 +129,8 @@ class BoltMergeUnitTests(unittest.TestCase):
             )
             tip = git(remote, "rev-parse", "refs/heads/main")
             self.assertEqual(tip, res["stamped_commit_sha"])
-            self.assertEqual(git(remote, "show", "-s", "--format=%P", tip), f"{base_sha} {head_sha}")
+            self.assertEqual(git(remote, "show", "-s", "--format=%P", tip), f"{direct_base_sha} {head_sha}")
+            self.assertEqual(git(remote, "show", f"{tip}:direct-push.txt"), "new base tip")
             chk = subprocess.run([bolt_bin, "check", tip, "--strict", "--no-shallow"], cwd=remote, capture_output=True, text=True)
             self.assertEqual(chk.returncode, 0, chk.stderr)
             comment = bm.format_success_comment(res, "main", "alice")
@@ -143,7 +152,6 @@ class BoltMergeUnitTests(unittest.TestCase):
                 bolt_bin,
                 11,
                 "main",
-                tip,
                 sq_head,
                 "Squash feat",
                 "bob",
@@ -171,7 +179,6 @@ class BoltMergeUnitTests(unittest.TestCase):
                     bolt_bin,
                     12,
                     "main",
-                    tip2,
                     r_head,
                     "Closed mid-flight",
                     "alice",
@@ -192,7 +199,6 @@ class BoltMergeUnitTests(unittest.TestCase):
                     bolt_bin,
                     12,
                     "main",
-                    tip2,
                     r_head,
                     "Backward base race",
                     "alice",
