@@ -40,9 +40,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-DIGEST_TAG_RE = re.compile(r"^(.+)\+blake3-([0-9a-f]{64})$")
+DIGEST_TAG_V5_RE = re.compile(r"^(.+)\+b3-([0-9a-hjkmnp-tv-z]{51}[0g])$")
+DIGEST_TAG_LEGACY_RE = re.compile(r"^(.+)\+blake3-([0-9a-f]{64})$")
+CROCKFORD52_RE = re.compile(r"^[0-9a-hjkmnp-tv-z]{51}[0g]$")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
-BAD_PREFIX_RE = re.compile(r"(?:\+blake3-|\s|\.\.|~|\^|:|\?|\*|\[|\\)")
+BAD_PREFIX_RE = re.compile(r"(?:\+(?:b3|blake3)-|\s|\.\.|~|\^|:|\?|\*|\[|\\)", re.IGNORECASE)
 
 
 class BoltTagError(RuntimeError):
@@ -75,7 +77,7 @@ def validate_prefix(prefix: str) -> str:
     if not prefix or prefix.startswith("-") or prefix.startswith("/") or prefix.endswith("/") or prefix.endswith("."):
         raise BoltTagError(f"invalid tag prefix: {prefix!r}")
     if BAD_PREFIX_RE.search(prefix):
-        raise BoltTagError(f"tag prefix must not contain whitespace, ref-metacharacters, or an existing '+blake3-' suffix: {prefix!r}")
+        raise BoltTagError(f"tag prefix must not contain whitespace, ref-metacharacters, or an existing '+b3-'/'+blake3-' suffix: {prefix!r}")
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in prefix):
         raise BoltTagError(f"tag prefix contains control characters: {prefix!r}")
     return prefix
@@ -88,7 +90,7 @@ def resolve_commit(repo: Path, rev: str) -> str:
     return res.stdout.decode("ascii", errors="replace").strip()
 
 
-def bolt_verify_and_id(repo: Path, commit: str, bolt_bin: str | None = None, expect: str | None = None) -> str:
+def bolt_verify_and_id(repo: Path, commit: str, bolt_bin: str | None = None, expect: str | None = None, *, is_legacy_hex: bool = False) -> str:
     exe = find_git_bolt(bolt_bin)
     check_cmd = [exe, "check", commit, "--strict", "--no-shallow"]
     if expect is not None:
@@ -98,13 +100,18 @@ def bolt_verify_and_id(repo: Path, commit: str, bolt_bin: str | None = None, exp
         msg = (chk.stderr or chk.stdout).decode("utf-8", errors="replace").strip()
         raise BoltTagError(f"git-bolt strict check failed for {commit}: {msg or chk.returncode}")
 
+    if is_legacy_hex and expect is not None:
+        return expect
+
     id_res = run_cmd([exe, "id", commit], repo)
     if id_res.returncode != 0:
         msg = (id_res.stderr or id_res.stdout).decode("utf-8", errors="replace").strip()
         raise BoltTagError(f"git-bolt id failed for {commit}: {msg or id_res.returncode}")
     lines = [ln.strip() for ln in id_res.stdout.decode("utf-8", errors="replace").splitlines() if ln.strip()]
     bid = lines[-1] if lines else ""
-    if not HEX64_RE.fullmatch(bid):
+    if bid.startswith("b3:"):
+        bid = bid[3:]
+    if not (CROCKFORD52_RE.fullmatch(bid) or HEX64_RE.fullmatch(bid)):
         raise BoltTagError(f"unexpected git-bolt id output for {commit}: {bid!r}")
     if expect is not None and bid != expect:
         raise BoltTagError(f"digest mismatch for {commit}: expected {expect}, got {bid}")
@@ -115,7 +122,8 @@ def format_tag(repo: Path, prefix: str, rev: str = "HEAD", bolt_bin: str | None 
     validate_prefix(prefix)
     commit = resolve_commit(repo, rev)
     bid = bolt_verify_and_id(repo, commit, bolt_bin=bolt_bin)
-    return f"{prefix}+blake3-{bid}", commit, bid
+    suffix = "b3" if CROCKFORD52_RE.fullmatch(bid) else "blake3"
+    return f"{prefix}+{suffix}-{bid}", commit, bid
 
 
 def create_tag(
@@ -144,7 +152,8 @@ def create_tag(
     if lightweight:
         mk = run_cmd(["git", "tag", tag, commit], repo)
     else:
-        msg = message if message is not None else f"{prefix} (blake3:{bid})"
+        label = "b3" if CROCKFORD52_RE.fullmatch(bid) else "blake3"
+        msg = message if message is not None else f"{prefix} ({label}:{bid})"
         flag = "-s" if sign else "-a"
         mk = run_cmd(["git", "tag", flag, tag, commit, "-m", msg], repo)
     if mk.returncode != 0:
@@ -156,12 +165,13 @@ def create_tag(
 
 
 def verify_tag(repo: Path, tag: str, bolt_bin: str | None = None) -> tuple[str, str]:
-    m = DIGEST_TAG_RE.fullmatch(tag)
-    if not m:
-        raise BoltTagError(f"tag {tag!r} is not digest-bound (expected <prefix>+blake3-<64-hex>)")
-    expected_bid = m.group(2)
+    m5 = DIGEST_TAG_V5_RE.fullmatch(tag)
+    m4 = None if m5 else DIGEST_TAG_LEGACY_RE.fullmatch(tag)
+    if not (m5 or m4):
+        raise BoltTagError(f"tag {tag!r} is not digest-bound (expected <prefix>+b3-<52-crockford> or legacy +blake3-<64-hex>)")
+    expected_bid = (m5 or m4).group(2)
     commit = resolve_commit(repo, f"refs/tags/{tag}")
-    actual_bid = bolt_verify_and_id(repo, commit, bolt_bin=bolt_bin, expect=expected_bid)
+    actual_bid = bolt_verify_and_id(repo, commit, bolt_bin=bolt_bin, expect=expected_bid, is_legacy_hex=m4 is not None)
     return commit, actual_bid
 
 
@@ -177,7 +187,7 @@ def verify_all_tags(repo: Path, *, only_digest_bound: bool = False, bolt_bin: st
     checked: list[tuple[str, str, str]] = []
     errors: list[str] = []
     for tag in tags:
-        if only_digest_bound and "+blake3-" not in tag:
+        if only_digest_bound and "+b3-" not in tag and "+blake3-" not in tag:
             continue
         try:
             commit, bid = verify_tag(repo, tag, bolt_bin=bolt_bin)

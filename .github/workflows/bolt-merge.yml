@@ -41,10 +41,10 @@ jobs:
       PR_NUMBER: ${{ github.event.issue.number }}
       COMMENTER: ${{ github.event.comment.user.login }}
       COMMENT_BODY: ${{ github.event.comment.body }}
-      GIT_BOLT_RELEASE_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v4.0.0%2Bblake3-fbe780fa1040bc7bee333c4faf8864e51cc048f017c16a5495d1aaefb47bec67/git-bolt-x86_64-unknown-linux-gnu
-      GIT_BOLT_SHA256: 85fcad237e52fceebeab6a0b5352002aa76ef9eb8fdbb1302338ad9739c15c05
+      GIT_BOLT_RELEASE_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v5.0.0%2Bb3-4m2mcjkcrk169vkjkcy2m3n0fx6n8pj6xvy2bvhwjtmz6b4q33v0/git-bolt-x86_64-unknown-linux-gnu
+      GIT_BOLT_SHA256: 25b8b74c1433f58bf15efdf4e89ec0a9f158f96a442479c2463f440be6de6476
     steps:
-      - name: Download and SHA-256-verify git-bolt 4.0.0 binary
+      - name: Download and SHA-256-verify git-bolt 5.0.0 binary
         shell: bash
         run: |
           set -euo pipefail
@@ -377,13 +377,14 @@ jobs:
               if verify.returncode != 0:
                   raise RuntimeError(f"stamped commit failed strict verification: {verify.stderr.strip()}")
               vrep = json.loads(verify.stdout)
-              if vrep.get("status") != "verified" or not vrep.get("blake3"):
+              bolt_id = vrep.get("b3") or vrep.get("blake3")
+              if vrep.get("status") != "verified" or not bolt_id:
                   raise RuntimeError(f"stamped commit did not verify cleanly: {vrep}")
 
               return {
                   "plain_commit_sha": plain_sha,
                   "stamped_commit_sha": stamped_sha,
-                  "blake3_id": vrep["blake3"],
+                  "blake3_id": bolt_id,
                   "mode": mode,
                   "pr_commit_count": len(commits),
                   "pr_author_stamped_count": author_stamped,

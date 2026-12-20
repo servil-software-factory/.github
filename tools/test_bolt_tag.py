@@ -165,6 +165,54 @@ class TestBoltTag(unittest.TestCase):
         raw = git(self.repo, "cat-file", "tag", f"refs/tags/{tag}")
         self.assertIn("-----BEGIN SSH SIGNATURE-----", raw)
 
+    def test_v5_crockford_tag_creation_and_legacy_read_only_verify(self):
+        # Create a v5 stub returning 52-char lowercase Crockford Base32 (matching git-bolt 5.0+)
+        crock_alphabet = "0123456789abcdefghjkmnpqrstvwxyz"
+        digest = hashlib.sha256(("bolt:" + self.head).encode()).digest()
+        val = int.from_bytes(digest, "big") << 4
+        expected_b3 = "".join(reversed([crock_alphabet[(val >> (5 * i)) & 31] for i in range(52)]))
+        v5_stub = self.tmp / "git-bolt-v5"
+        v5_stub.write_text(
+            f"""#!{sys.executable}
+import hashlib, subprocess, sys
+C = "0123456789abcdefghjkmnpqrstvwxyz"
+args = sys.argv[1:]
+cmd, rev = args[0], args[1] if len(args) > 1 else "HEAD"
+sha = subprocess.check_output(["git", "rev-parse", "--verify", rev + "^{{commit}}"], text=True).strip()
+d = hashlib.sha256(("bolt:" + sha).encode()).digest()
+v = int.from_bytes(d, "big") << 4
+b3 = "".join(reversed([C[(v >> (5 * i)) & 31] for i in range(52)]))
+hex64 = d.hex()
+if cmd == "id":
+    print(b3); sys.exit(0)
+if cmd == "check":
+    if "--expect" in args:
+        want = args[args.index("--expect") + 1]
+        if want not in (b3, hex64):
+            sys.stderr.write(f"mismatch {{want}}\\n"); sys.exit(1)
+    print(f"OK {{rev}}"); sys.exit(0)
+sys.exit(2)
+""",
+            encoding="utf-8",
+        )
+        v5_stub.chmod(v5_stub.stat().st_mode | stat.S_IXUSR)
+        tag, commit, bid = bt.create_tag(self.repo, "v5.0.0", "HEAD", bolt_bin=str(v5_stub))
+        self.assertEqual(tag, f"v5.0.0+b3-{expected_b3}")
+        self.assertEqual(commit, self.head)
+        self.assertEqual(bid, expected_b3)
+        # Legacy +blake3-<64-hex> tag still verifies read-only under v5 stub!
+        legacy_tag = f"v4.0.0+blake3-{self.expected_bid}"
+        git(self.repo, "tag", legacy_tag, self.head)
+        c2, b2 = bt.verify_tag(self.repo, legacy_tag, bolt_bin=str(v5_stub))
+        self.assertEqual(c2, self.head)
+        self.assertEqual(b2, self.expected_bid)
+        self.assertEqual(len(bt.verify_all_tags(self.repo, only_digest_bound=True, bolt_bin=str(v5_stub))), 2)
+        # Non-canonical trailing bit on char 52 (not 0 or g) must fail closed
+        bad_tail = f"v5.0.1+b3-{expected_b3[:51]}1"
+        git(self.repo, "tag", bad_tail, self.head)
+        with self.assertRaisesRegex(bt.BoltTagError, "not digest-bound"):
+            bt.verify_tag(self.repo, bad_tail, bolt_bin=str(v5_stub))
+
     def test_real_git_bolt_when_installed(self):
         real_bolt = shutil.which("git-bolt")
         if not real_bolt:
@@ -177,8 +225,8 @@ class TestBoltTag(unittest.TestCase):
         if chk.returncode != 0:
             self.skipTest("checkout HEAD is not carrying")
         tag, commit, bid = bt.format_tag(ROOT, "ci-smoke", "HEAD", bolt_bin=real_bolt)
-        self.assertTrue(tag.startswith("ci-smoke+blake3-"))
-        self.assertEqual(len(bid), 64)
+        self.assertTrue(tag.startswith("ci-smoke+b3-") or tag.startswith("ci-smoke+blake3-"))
+        self.assertIn(len(bid), (52, 64))
         self.assertEqual(commit, head.stdout.strip())
 
 

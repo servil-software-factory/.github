@@ -2,7 +2,7 @@ name: verify-bolt-tag
 
 # Reusable GitHub Actions workflow to cryptographically verify that every pushed
 # Git tag carries a valid git-bolt 256-bit BLAKE3 commitment matching its target
-# commit (`<prefix>+blake3-<64-hex>`).
+# commit (`<prefix>+b3-<52-crockford>`, or read-only legacy `<prefix>+blake3-<64-hex>`).
 #
 # Drop-in caller in any SSF repository (`.github/workflows/verify-tag.yml`):
 #
@@ -33,12 +33,12 @@ permissions:
 
 jobs:
   verify-tag:
-    name: git-bolt tag verification (+blake3-<64-hex>)
+    name: git-bolt tag verification (+b3-<52-crockford>)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      GIT_BOLT_RELEASE_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v4.0.0%2Bblake3-fbe780fa1040bc7bee333c4faf8864e51cc048f017c16a5495d1aaefb47bec67/git-bolt-x86_64-unknown-linux-gnu
-      GIT_BOLT_SHA256: 85fcad237e52fceebeab6a0b5352002aa76ef9eb8fdbb1302338ad9739c15c05
+      GIT_BOLT_RELEASE_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v5.0.0%2Bb3-4m2mcjkcrk169vkjkcy2m3n0fx6n8pj6xvy2bvhwjtmz6b4q33v0/git-bolt-x86_64-unknown-linux-gnu
+      GIT_BOLT_SHA256: 25b8b74c1433f58bf15efdf4e89ec0a9f158f96a442479c2463f440be6de6476
       TAG_NAME: ${{ inputs.tag || github.ref_name }}
     steps:
       - name: Checkout repository with full history for strict git-bolt chain verification
@@ -46,7 +46,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download and SHA-256-verify git-bolt 4.0.0 verifier
+      - name: Download and SHA-256-verify git-bolt 5.0.0 verifier
         shell: bash
         run: |
           set -euo pipefail
@@ -62,21 +62,28 @@ jobs:
         run: |
           set -euo pipefail
           tag="$TAG_NAME"
-          if [[ ! "$tag" =~ ^.+\+blake3-([0-9a-f]{64})$ ]]; then
-            echo "::error::Tag '$tag' does not carry a git-bolt digest-bound suffix (<prefix>+blake3-<64-hex>)."
+          is_v5=0
+          if [[ "$tag" =~ ^.+\+b3-([0-9a-hjkmnp-tv-z]{51}[0g])$ ]]; then
+            expected_b3="${BASH_REMATCH[1]}"
+            is_v5=1
+          elif [[ "$tag" =~ ^.+\+blake3-([0-9a-f]{64})$ ]]; then
+            expected_b3="${BASH_REMATCH[1]}"
+          else
+            echo "::error::Tag '$tag' does not carry a git-bolt digest-bound suffix (<prefix>+b3-<52-crockford> or legacy +blake3-<64-hex>)."
             echo "Create digest-bound tags with: python3 tools/bolt_tag.py create <prefix> <rev>"
             exit 1
           fi
-          expected_b3="${BASH_REMATCH[1]}"
 
           git fetch --no-tags --force origin "refs/tags/${tag}:refs/tags/${tag}"
           commit=$(git rev-parse --verify "refs/tags/${tag}^{commit}")
-          echo "Verifying tag '$tag' -> commit $commit (expected blake3:$expected_b3)"
+          echo "Verifying tag '$tag' -> commit $commit (expected $expected_b3)"
 
           git-bolt check "$commit" --expect "$expected_b3" --strict --no-shallow
-          actual_b3=$(git-bolt id "$commit" | tail -n 1 | tr -d '[:space:]')
-          if [[ "$actual_b3" != "$expected_b3" ]]; then
-            echo "::error::Tag '$tag' pins blake3-$expected_b3, but commit $commit hashes to blake3-$actual_b3."
-            exit 1
+          if [[ "$is_v5" -eq 1 ]]; then
+            actual_b3=$(git-bolt id "$commit" | tail -n 1 | tr -d '[:space:]')
+            if [[ "$actual_b3" != "$expected_b3" ]]; then
+              echo "::error::Tag '$tag' pins b3-$expected_b3, but commit $commit hashes to b3-$actual_b3."
+              exit 1
+            fi
           fi
-          echo "PASS: tag '$tag' cryptographically verified against commit $commit (blake3:$actual_b3)."
+          echo "PASS: tag '$tag' cryptographically verified against commit $commit ($expected_b3)."
