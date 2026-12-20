@@ -15,11 +15,11 @@ Before spending a single audit token on a release candidate:
 2. **Publish the pre-registration statement to independent third-party archivable venues** — never rely solely on a mutable repository branch or on the maintainer's word:
    - Post the permanent commit URL of `PREREGISTRATION.md`, the pre-registration commit's canonical `git-bolt` BLAKE3 ID, and the audited candidate's `git-bolt` BLAKE3 ID publicly (for example on X and Bluesky) so anyone can archive them immediately.
    - Submit the permanent commit URLs (`PREREGISTRATION.md` and `prompts.json`) to an independent public archive (such as the Internet Archive Wayback Machine) and record the returned snapshot URLs in the audit report.
-   - Optionally push an immutable digest-bound pre-registration tag (`audit-prereg-<release>+blake3-<64-hex>`).
+   - Optionally push an immutable digest-bound pre-registration tag (`audit-prereg-<release>+b3-<52-crockford>`).
 
 A valid pre-registration contains everything a third party needs to reproduce the **exact prompt and context byte-for-byte**:
 
-- **Target identity:** repository URL, comparison base tag (digest-bound `<prev-tag>+blake3-<64-hex>` where applicable), candidate commit SHA, and canonical 64-hex `git-bolt` BLAKE3 commit ID (`git bolt id <candidate>`).
+- **Target identity:** repository URL, comparison base tag (digest-bound `<prev-tag>+b3-<52-crockford>` or legacy `+blake3-<64-hex>` where applicable), candidate commit SHA, and canonical `git-bolt` BLAKE3 commit ID (`git bolt id <candidate>`, `b3:<52-crockford>`).
 - **Models, decoding parameters, and automatic anti-truncation guardrails:** exact provider/model identifiers across **at least two distinct model families** (for example `anthropic/claude-fable-5.2`, `google/gemini-4-neon`, and `openai/gpt-6.3-astra`), `reasoning.effort` (default `"high"`), `temperature`, and compact deterministic partitions (`<= 120 KiB` per partition by default so reasoning stays fast, focused, and well inside completion limits). [`tools/audit_run.py`](../tools/audit_run.py) enforces four empirically verified anti-`finish=length` protections automatically — even if omitted from `manifest.json`:
   1. **Provider-verified completion ceilings (never relying on OpenRouter's silent `65,536` default):** `256,000` `max_tokens` for high-ceiling effort-controlled families (`google/*`, whose live cap is `943,718`), and `128,000` for `anthropic/*` and `openai/*`, auto-clamped to each model's live `top_provider.max_completion_tokens`.
   2. **Provider-verified reasoning controls (live-probed 2026-12-14):** `anthropic/*` enforces `reasoning.max_tokens` (capped by default at `<= 64,000` out of `128,000`, leaving `>= 64,000` tokens for visible output); `google/*` and `openai/*` ignore `reasoning.max_tokens` and require `reasoning.effort` (`high` / `medium` / `low`).
@@ -69,9 +69,9 @@ Once remediation is complete, commit and publish `audits/<release>/REPORT.md`, `
   "schema": "ssf-preregistered-audit-v1",
   "release": "vX.Y.Z",
   "repository": "https://github.com/servil-software-factory/<repo>",
-  "base_ref": "vPREV+blake3-<64-hex>",
+  "base_ref": "vPREV+b3-<52-crockford>",
   "candidate_commit": "<40-or-64-hex>",
-  "candidate_bolt_id": "<64-hex-blake3>",
+  "candidate_bolt_id": "b3:<52-crockford>",
   "models": [
     { "id": "<family-a>/<model-id>", "reasoning_effort": "high", "temperature": 0.2 },
     { "id": "<family-b>/<model-id>", "reasoning_effort": "high", "temperature": 0.2 }
