@@ -207,8 +207,13 @@ sys.exit(2)
         self.assertEqual(c2, self.head)
         self.assertEqual(b2, self.expected_bid)
         self.assertEqual(len(bt.verify_all_tags(self.repo, only_digest_bound=True, bolt_bin=str(v5_stub))), 2)
-        # Non-canonical trailing bit on char 52 (not 0 or g) must fail closed
-        bad_tail = f"v5.0.1+b3-{expected_b3[:51]}1"
+        # b31 tag (char 52 in [1h]) is accepted as digest-bound syntax and checked against git-bolt
+        b31_tag = f"v6.1.0+b3-{expected_b3[:51]}1"
+        git(self.repo, "tag", b31_tag, self.head)
+        with self.assertRaisesRegex(bt.BoltTagError, "mismatch"):
+            bt.verify_tag(self.repo, b31_tag, bolt_bin=str(v5_stub))
+        # Non-canonical trailing bit on char 52 (not 0/1/g/h) must fail closed on syntax
+        bad_tail = f"v5.0.1+b3-{expected_b3[:51]}2"
         git(self.repo, "tag", bad_tail, self.head)
         with self.assertRaisesRegex(bt.BoltTagError, "not digest-bound"):
             bt.verify_tag(self.repo, bad_tail, bolt_bin=str(v5_stub))

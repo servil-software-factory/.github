@@ -41,10 +41,10 @@ jobs:
       PR_NUMBER: ${{ github.event.issue.number }}
       COMMENTER: ${{ github.event.comment.user.login }}
       COMMENT_BODY: ${{ github.event.comment.body }}
-      GIT_BOLT_RELEASE_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v5.1.0%2Bb3-419p3zgycyk9zka1c2k0vrafaxp3hwsryavse6wvcs2wgnctrv40/git-bolt-x86_64-unknown-linux-gnu
-      GIT_BOLT_SHA256: dc651808b6fef11ceb42a124384eacc88fd60555957c96801439a4a2014e979c
+      GIT_BOLT_RELEASE_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v6.1.0%2Bb3-3enznhvxfgcv3zge9jq2406sm8p9wrs0bkar4pyzad6hxxywatzh/git-bolt-x86_64-unknown-linux-gnu
+      GIT_BOLT_SHA256: 9d23db9fa44307c7872ca63eb99cf4873fecf4bddf5119a3a8c44a4c64f8e6c3
     steps:
-      - name: Download and SHA-256-verify git-bolt 5.1.0 binary
+      - name: Download and SHA-256-verify git-bolt 6.1.0 binary
         shell: bash
         run: |
           set -euo pipefail
@@ -293,14 +293,17 @@ jobs:
                       rep = json.loads(chk.stdout)
                   except json.JSONDecodeError:
                       raise RuntimeError(f"git-bolt check failed on commit {csha[:12]}: {chk.stderr.strip()}") from None
-                  st = rep.get("status")
+                  if chk.returncode != 0 or rep.get("error"):
+                      detail = rep.get("error") or chk.stderr.strip()
+                      raise RuntimeError(f"refusing to merge commit {csha[:12]}: {detail}")
+                  st = rep.get("stamp")
                   if st == "verified":
                       author_stamped += 1
-                  elif st == "absent":
+                  elif st == "none":
                       pass
                   else:
-                      detail = rep.get("status_detail") or chk.stderr.strip()
-                      raise RuntimeError(f"refusing to merge commit {csha[:12]} with status {st}: {detail}")
+                      detail = rep.get("error") or chk.stderr.strip()
+                      raise RuntimeError(f"refusing to merge commit {csha[:12]} with stamp status {st}: {detail}")
 
               # Pure object-store 3-way merge via `git merge-tree --write-tree` (zero working-tree checkout).
               mt = run_git(
@@ -377,8 +380,8 @@ jobs:
               if verify.returncode != 0:
                   raise RuntimeError(f"stamped commit failed strict verification: {verify.stderr.strip()}")
               vrep = json.loads(verify.stdout)
-              bolt_id = vrep.get("b3") or vrep.get("blake3")
-              if vrep.get("status") != "verified" or not bolt_id:
+              bolt_id = vrep.get("digest")
+              if vrep.get("stamp") != "verified" or vrep.get("error") or not bolt_id:
                   raise RuntimeError(f"stamped commit did not verify cleanly: {vrep}")
 
               return {

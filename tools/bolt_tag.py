@@ -40,9 +40,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-DIGEST_TAG_V5_RE = re.compile(r"^(.+)\+b3-([0-9a-hjkmnp-tv-z]{51}[0g])$")
+DIGEST_TAG_B3_RE = re.compile(r"^(.+)\+b3-([0-9a-hjkmnp-tv-z]{51}[01gh])$")
+DIGEST_TAG_V5_RE = DIGEST_TAG_B3_RE
 DIGEST_TAG_LEGACY_RE = re.compile(r"^(.+)\+blake3-([0-9a-f]{64})$")
-CROCKFORD52_RE = re.compile(r"^[0-9a-hjkmnp-tv-z]{51}[0g]$")
+CROCKFORD52_RE = re.compile(r"^[0-9a-hjkmnp-tv-z]{51}[01gh]$")
+CROCKFORD52_V5_RE = re.compile(r"^[0-9a-hjkmnp-tv-z]{51}[0g]$")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 BAD_PREFIX_RE = re.compile(r"(?:\+(?:b3|blake3)-|\s|\.\.|~|\^|:|\?|\*|\[|\\)", re.IGNORECASE)
 
@@ -100,7 +102,7 @@ def bolt_verify_and_id(repo: Path, commit: str, bolt_bin: str | None = None, exp
         msg = (chk.stderr or chk.stdout).decode("utf-8", errors="replace").strip()
         raise BoltTagError(f"git-bolt strict check failed for {commit}: {msg or chk.returncode}")
 
-    if is_legacy_hex and expect is not None:
+    if expect is not None and (is_legacy_hex or CROCKFORD52_V5_RE.fullmatch(expect)):
         return expect
 
     id_res = run_cmd([exe, "id", commit], repo)
