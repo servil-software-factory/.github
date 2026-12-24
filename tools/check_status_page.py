@@ -42,10 +42,32 @@ TRACEABLE_SOURCE_RE = re.compile(
 )
 README_SVG_RE = re.compile(r"""(?:!\[[^\]]*\]\(|<img[^>]+src=["'])([^)"'\s]+\.svg)\b""", re.IGNORECASE)
 TAG_SEMVER_RE = re.compile(r"^v?(\d+\.\d+\.\d+)(?:[+-].*)?$")
-OWN_CHART_VERSION_RES: dict[str, re.Pattern[str]] = {
-    "BLAKE3": re.compile(r"BLAKE3[- ]servil\s+(\d+\.\d+\.\d+)\b", re.IGNORECASE),
-    "b3sum": re.compile(r"\bb3sums?\s+(\d+\.\d+\.\d+)\b", re.IGNORECASE),
+OWN_CHART_VERSION_RES: dict[str, tuple[re.Pattern[str], bool]] = {
+    # (regex matching own X.Y.Z stamp in SVG, require_exact_patch)
+    "BLAKE3": (re.compile(r"BLAKE3[- ]servil\s+(\d+\.\d+\.\d+)\b", re.IGNORECASE), True),
+    "b3sum": (re.compile(r"\bb3sums?\s+(\d+\.\d+\.\d+)\b", re.IGNORECASE), True),
+    # Patch releases without performance changes may reuse their X.Y.0 chart per profile/README.md.
+    "bolt-bridge": (re.compile(r"\bbolt-bridge\s+(\d+\.\d+\.\d+)\b", re.IGNORECASE), False),
 }
+
+
+def check_unreleased_drift(profile_text: str, repo_latest_tag: dict[str, str | None]) -> list[str]:
+    """Fail if any Markdown table row whose Releases column says `unreleased` links a Repository that now has a GitHub Release."""
+    problems: list[str] = []
+    for line in profile_text.splitlines():
+        s = line.strip()
+        if not (s.startswith("|") and s.endswith("|")):
+            continue
+        cells = [c.strip() for c in s.strip("|").split("|")]
+        if len(cells) < 4 or "unreleased" not in cells[3].lower():
+            continue
+        for repo in re.findall(rf"github\.com/{ORG}/([A-Za-z0-9._-]+)", cells[1]):
+            tag = repo_latest_tag.get(repo)
+            if tag:
+                problems.append(
+                    f"{repo}: profile/README.md still says unreleased, but GitHub Release {tag} is published"
+                )
+    return problems
 
 
 def get_json(url: str, headers: dict[str, str] | None = None):
@@ -93,10 +115,12 @@ def check_readme_invariants(
                 f"{repo}: README.md links deprecated personal GitHub Pages URL (devonjonte/johnservil.github.io)"
             )
 
-        ver_re = OWN_CHART_VERSION_RES.get(repo)
+        ver_spec = OWN_CHART_VERSION_RES.get(repo)
         rel_m = TAG_SEMVER_RE.match(latest_release_tag) if latest_release_tag else None
-        if ver_re and rel_m:
+        if ver_spec and rel_m:
+            ver_re, exact_patch = ver_spec
             want_xyz = rel_m.group(1)
+            want_xy = ".".join(want_xyz.split(".")[:2])
             for rel_svg in sorted(set(README_SVG_RE.findall(readme_text))):
                 if rel_svg.startswith(("http://", "https://")):
                     continue
@@ -105,9 +129,12 @@ def check_readme_invariants(
                     continue
                 m = ver_re.search(svg_text)
                 if m:
-                    if m.group(1) != want_xyz:
+                    got_xyz = m.group(1)
+                    got_xy = ".".join(got_xyz.split(".")[:2])
+                    stale = (got_xyz != want_xyz) if exact_patch else (got_xy != want_xy)
+                    if stale:
                         problems.append(
-                            f"{repo}: README chart {rel_svg} stamps {m.group(1)} != latest release {want_xyz} "
+                            f"{repo}: README chart {rel_svg} stamps {got_xyz} != latest release {want_xyz} "
                             "(Tier 2 chart freshness guard failed/missing)"
                         )
                     if not TRACEABLE_SOURCE_RE.search(svg_text):
@@ -133,6 +160,7 @@ def main() -> int:
     if os.environ.get("GITHUB_TOKEN"):
         gh_headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
 
+    repo_latest_tag: dict[str, str | None] = {}
     for repo in sorted(linked_repos):
         try:
             d = get_json(f"https://api.github.com/repos/{ORG}/{repo}", headers=gh_headers)
@@ -157,6 +185,7 @@ def main() -> int:
                 f"https://api.github.com/repos/{ORG}/{repo}/releases/latest", headers=gh_headers
             )
             latest_tag = rel.get("tag_name") if isinstance(rel, dict) else None
+            repo_latest_tag[repo] = latest_tag
 
             def fetch_svg(rel_path: str, _repo: str = repo) -> str | None:
                 return decode_contents_text(
@@ -169,6 +198,8 @@ def main() -> int:
             problems.extend(check_readme_invariants(repo, readme_text, docs_entries, latest_tag, fetch_svg))
         except Exception as e:
             problems.append(f"{repo}: Tier 3 freshness check failed ({e})")
+
+    problems.extend(check_unreleased_drift(text, repo_latest_tag))
 
     for crate in linked_crates:
         try:

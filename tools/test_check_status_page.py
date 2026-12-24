@@ -59,6 +59,24 @@ class TestTier3FreshnessDetector(unittest.TestCase):
         )
         self.assertEqual(problems, [])
 
+    def test_detects_unreleased_status_drift(self):
+        profile = (
+            "| **bolt-bridge** | [`bolt-bridge`](https://github.com/servil-software-factory/bolt-bridge) | CLI | Pre-1.0 (unreleased) | notes |\n"
+            "| **BLINCS** | [`blincs`](https://github.com/servil-software-factory/blincs) | crate | Pre-1.0 (unreleased) | see [`blincs-paper`](https://github.com/servil-software-factory/blincs-paper) |\n"
+        )
+        problems = csp.check_unreleased_drift(profile, {"bolt-bridge": "v0.3.1+b3-abc", "blincs": None, "blincs-paper": "v2026.12"})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("bolt-bridge", problems[0])
+        self.assertIn("v0.3.1+b3-abc", problems[0])
+
+    def test_bolt_bridge_chart_allows_patch_reuse_but_flags_minor_drift(self):
+        readme = "![bench](docs/benchmarks.svg)"
+        svg = "<svg><!-- github.com/servil-software-factory/bolt-bridge --><text>bolt-bridge 0.3.0</text></svg>"
+        self.assertEqual(csp.check_readme_invariants("bolt-bridge", readme, [], "v0.3.1+b3-abc", lambda _: svg), [])
+        stale = csp.check_readme_invariants("bolt-bridge", readme, [], "v0.4.0+b3-abc", lambda _: svg)
+        self.assertEqual(len(stale), 1)
+        self.assertIn("0.3.0 != latest release 0.4.0", stale[0])
+
 
 if __name__ == "__main__":
     unittest.main()

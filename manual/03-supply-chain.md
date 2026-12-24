@@ -27,10 +27,10 @@ The strongest supply-chain defense is code you never import.
 
 - **Zero third-party runtime dependencies by default.** Prefer small, owned, auditable code over external crates. Shipped core libraries (`blake3-servil-core`, `blake3-servil`, `blincs-verify`) carry **zero** third-party runtime dependencies. CLI binaries keep the dependency set small (`b3sum` depends only on `libc`; `git-bolt` depends only on `blake3-servil-core`).
 - **Locked dependency graphs everywhere.** Every repository commits `Cargo.lock` and builds and tests in CI and release scripts with `--locked`, never resolving unpinned versions at build time.
-- **Enforced advisories, licenses, sources, and `cargo-vet` audits.** Every Rust repository runs `tools/dependency_policy.py` in CI, combining:
+- **Enforced advisories, licenses, sources, and `cargo-vet` audits.** Rust repositories enforce dependency policy in CI via `tools/dependency_policy.py` (or the shared reusable workflow `.github/workflows/dependency-policy.yml`), combining:
   - `cargo-deny` (`deny.toml`): blocks known advisories, disallowed licenses, unknown registries, and unpinned Git sources.
   - `cargo-vet` (`supply-chain/audits.toml` + `config.toml`): requires explicit audits for every third-party crate in the workspace, driving `exemptions` toward zero over time.
-- **Planted-fault verification of the policy itself.** `tools/dependency_policy.py controls` and `tools/test_dependency_policy.py` inject synthetic violations — unvetted crates, forbidden registries, broken advisories, relaxed lockfiles — and prove that the gate rejects each one.
+- **Planted-fault verification of the policy itself.** Where `tools/dependency_policy.py` is deployed, `tools/dependency_policy.py controls` and `tools/test_dependency_policy.py` inject synthetic violations — unvetted crates, forbidden registries, broken advisories, relaxed lockfiles — and prove that the gate rejects each one.
 
 ---
 
@@ -54,7 +54,7 @@ Standard Git repositories still use 160-bit SHA-1, guarded only by SHA1DC heuris
   1. **Syntax and immutability at the forge:** organization ruleset `git-bolt-digest-bound-tags` is active on `~ALL` repositories with **zero bypass actors** (enforced for org admins and all users alike), blocking tag deletion, mutation, and any tag (lightweight or heavyweight) lacking a valid digest-bound suffix (`+b3-<52-crockford>` or legacy `+blake3-<64-hex>` during migration).
   2. **Deterministic creation and cryptographic verification in automation:** tag creation tools (`git bolt tag --digest-name` [signed, `--unsigned` annotated, or `--lightweight`], [`tools/bolt_tag.py`](../tools/bolt_tag.py) [annotated, `--sign`, or `--lightweight`], `tools/gen-ver.py`, `BLAKE3/tools/release_publish.py`) derive the canonical ID directly from `git bolt id <rev>` after `git bolt check --strict --no-shallow`; tag-push and release workflows ([`verify-bolt-tag.yml`](../.github/workflows/verify-bolt-tag.yml), `release-artifacts.yml`) cryptographically verify `git-bolt check <tag>^{commit} --expect <id> --strict --no-shallow` so a syntactically valid tag (lightweight or heavyweight) with a mismatched hash always fails closed.
   - *When an external system forbids `+` or long tag names:* document the narrow exception explicitly and publish the target commit's canonical `b3:<52-crockford>` `git-bolt` ID alongside the tag. Every public release announcement links the percent-encoded digest-bound tag URL directly.
-- **History-preserving landing only.** GitHub's header-stripping "Create a merge commit" and "Squash and merge" buttons are disabled across SSF repositories (`allow_merge_commit=false`, `allow_squash_merge=false`), and multi-commit carrying PRs are never landed with GitHub's rebase-merge, which rewrites committer timestamps and breaks child `bolt-parent` links. Open a PR so `require-git-bolt.yml` verifies every commit on GitHub, then land via local fast-forward push (`git push origin <sha>:refs/heads/<base>`, preserving exact `bolt-*` headers with zero ruleset bypasses) or [`/bolt-merge`](../.github/workflows/bolt-merge.yml).
+- **History-preserving landing only.** GitHub's header-stripping "Create a merge commit" and "Squash and merge" buttons are disabled across SSF repositories (`allow_merge_commit=false`, `allow_squash_merge=false`), and multi-commit carrying PRs are never landed with GitHub's rebase-merge, which rewrites committer timestamps and breaks child `bolt-links` parent commitments. Open a PR so `require-git-bolt.yml` verifies every commit on GitHub, then land via local fast-forward push (`git push origin <sha>:refs/heads/<base>`, preserving exact `bolt-*` headers without bypassing either `git-bolt` ruleset; `mainruleset` grants `OrganizationAdmin` update authority for the fast-forward ref move) or [`/bolt-merge`](../.github/workflows/bolt-merge.yml).
 
 ---
 
@@ -62,20 +62,32 @@ Standard Git repositories still use 160-bit SHA-1, guarded only by SHA1DC heuris
 
 A release is not finished when `cargo publish` exits zero. It is finished only when the live artifacts served to users match a clean local rebuild byte for byte.
 
-- **Deterministic packaging (`tools/crates-release.sh` & `tools/b3sum-release.sh`).** Release `.crate` archives and binaries are built from a clean, pinned checkout with fixed toolchain versions, normalized timestamps, and intact `.git` metadata so every `.crate` embeds a verified `.cargo_vcs_info.json` matching `HEAD`.
-- **Cross-architecture build parity.** CI builds the release `.crate` archives independently on x86-64 Linux and AArch64 Linux runners alongside the release host. `tools/release_artifacts.py` requires byte-for-byte identical `.crate` outputs and emits dual `.sha256` and `.b3` sidecar digests for every artifact.
-- **Fail-closed preflight and deterministic publisher (`tools/release_preflight.py`, `tools/release_publish.py`).** Before pushing a tag or uploading a single byte, automated preflight verifies:
+- **Deterministic packaging (`tools/crates-release.sh` & per-repo `tools/*-release.sh` / `release-artifacts.yml`).** Release `.crate` archives and binaries are built from a clean, pinned checkout with fixed toolchain versions, normalized timestamps, and intact `.git` metadata so every `.crate` embeds a verified `.cargo_vcs_info.json` matching `HEAD`.
+- **Cross-architecture build parity.** CI builds the release `.crate` archives independently on x86-64 Linux and AArch64 Linux runners alongside the release host (`release-artifacts.yml`, `tools/release_artifacts.py`). Builders require byte-for-byte identical `.crate` and binary outputs and emit dual `.sha256` and `.b3` sidecar digests for every artifact.
+- **Fail-closed preflight and release verification (`release-artifacts.yml`, `verify-bolt-tag.yml`, `BLAKE3/tools/release-check.py`, `tools/release_publish.py`).** Before pushing a tag or uploading a single byte, release checks verify:
   1. Clean tree and valid `git bolt check HEAD` matching the canonical digest-bound tag.
   2. Non-dev release version parity across `Cargo.toml`, `Cargo.lock`, and `CHANGELOG.md`.
   3. Clean `.cargo_vcs_info.json` inside every `dist/*.crate` matching `HEAD`, never shipping archives packaged from an unversioned copy.
   4. Valid `.sha256` and `.b3` sidecars for every release artifact, with zero stray or `.png` files in `dist/`.
   5. Fresh benchmark chart provenance and completed two-family high-reasoning pre-release audits.
 - **Ephemeral publish credentials.** Registry publish tokens are minted with narrow scope and short lifetimes immediately before upload, stored mode `0600` locally only, never printed, and revoked and deleted immediately after publishing completes or fails.
-- **Mandatory post-publish round-trip check (`--published --rebuilt`).** Immediately after crates.io upload and GitHub Release creation, `tools/release_artifacts.py TAG --published --rebuilt` downloads the live `.crate` archives from crates.io and every asset from GitHub Releases and verifies exact SHA-256 and BLAKE3 byte identity against the clean local rebuild. Any mismatch halts release promotion immediately.
+- **Mandatory post-publish round-trip check.** Immediately after crates.io upload and GitHub Release creation, download or query the live `.crate` archive from crates.io (and assets from GitHub Releases, e.g., `tools/release_artifacts.py TAG --published --rebuilt`) and verify exact SHA-256 and BLAKE3 byte identity against the clean local/CI rebuild. Any mismatch halts release promotion immediately.
 
 ---
 
-## 6. Honest Boundaries: What These Defenses Do Not Eliminate
+## 6. Private Security Advisory & Responsible-Disclosure Playbook
+
+When a vulnerability is reported privately via GitHub Security Advisories (`state: triage`):
+
+1. **Keep details strictly private until remediation is live.** Never mention the advisory ID, PoC, or exploit details in public issues, PRs, commits, or social posts before a patched release is ready (or without explicit maintainer approval).
+2. **Reproduce at primary source and hunt sibling bugs.** Run the reporter's PoC against the released version to confirm the defect, then audit sibling code paths for the same bug class.
+3. **Fix locally with regression tests, planted faults, and Rule 2 review.** Build the minimal fix on a local private branch, prove the new regression tests fail against the released version and pass with the fix, add planted-fault controls (`tools/controls.py`), and run a 1-round cross-family Rule 2 diff review before proposing the release.
+4. **Ship the patched release first (with maintainer approval).** Merge the fix, push the digest-bound tag, verify reproducible GitHub Release assets and crates.io byte-for-byte checksum parity, and immediately revoke the ephemeral publish token.
+5. **Accept and publish the advisory crediting the reporter.** Transition `triage → draft → published` with accurate `vulnerable_version_range`, `patched_versions`, fix commit/release URL, and explicit reporter credit. Decide explicitly whether to yank the affected crates.io version.
+
+---
+
+## 7. Honest Boundaries: What These Defenses Do Not Eliminate
 
 These controls shrink the relied-upon base. They do not remove every risk:
 

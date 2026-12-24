@@ -167,7 +167,7 @@ cargo causal --locked              # pass --locked to cargo test / cargo nextest
 
 1. **M0 (Done):** Validated `tools/causal_check.py` on `BLAKE3-Servil`, retired `tools/mutants/` (`-5,225` lines), and shipped `0.12.0`.
 2. **M1 & M2 (Done):** Built and shipped zero-dependency Rust [`servil-software-factory/cargo-causal`](https://github.com/servil-software-factory/cargo-causal) with multi-manifest sub-crate grouping, `-U1` context anchoring, exact `#[test]` extraction, `nextest`/`cargo test`/Python `unittest` support, `--coverage`/`--lcov-file`, `--json` / `--github-step-summary`, reproducible `.crate` packaging, 19 E2E self-tests, and 7 planted-fault controls.
-3. **M3 (Done across active repos):** Migrated `BLAKE3`, `git-bolt`, `jj-bolt`, and `blincs` off duplicated Python prototypes onto `cargo-causal` (with `CARGO_CAUSAL_PR_BODY` fallback and refactor `COMPILE_ERROR` support); optional `--prune` and `0.1.0` tagging remain queued for release approval.
+3. **M3 (Done across active repos):** Migrated `BLAKE3`, `git-bolt`, `bolt-bridge`, `jj-bolt`, and `blincs` off duplicated Python prototypes onto `cargo-causal` (with `CARGO_CAUSAL_PR_BODY` fallback and refactor `COMPILE_ERROR` support); optional `--prune` and `0.1.0` tagging remain queued for release approval.
 
 ---
 
