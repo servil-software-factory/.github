@@ -132,8 +132,17 @@ class AuditRunTests(unittest.TestCase):
         self.assertEqual(c["min_output_tokens"], 32_000)
         self.assertEqual(c["reasoning"], {"max_tokens": 64_000})
 
-        # Google ignores reasoning.max_tokens (live-probed 2026-12-14) and honors reasoning.effort + 256k headroom!
-        g = audit_run.resolve_token_budget({"id": "google/gemini-4-neon", "reasoning_effort": "high"}, provider_cap=943_718)
+        # Google ignores reasoning.max_tokens (live-probed 2026-12-14) and honors reasoning.effort.
+        # When strictly pinned to standard `google-ai-studio`, cap max_tokens to 65,536 so OpenRouter
+        # does not 404; opting out via `provider: {}` unlocks 256k headroom on Vertex/flex endpoints.
+        g_pinned = audit_run.resolve_token_budget({"id": "google/gemini-4-neon", "reasoning_effort": "high"}, provider_cap=943_718)
+        self.assertEqual(g_pinned["max_tokens"], 65_536)
+        self.assertEqual(g_pinned["reasoning"], {"effort": "high"})
+        g_pinned_step2 = audit_run.make_ceiling_recovery_budget(g_pinned, provider_cap=943_718)
+        self.assertEqual(g_pinned_step2["max_tokens"], 65_536)
+        self.assertEqual(g_pinned_step2["reasoning"], {"effort": "medium"})
+
+        g = audit_run.resolve_token_budget({"id": "google/gemini-4-neon", "reasoning_effort": "high", "provider": {}}, provider_cap=943_718)
         self.assertEqual(g["max_tokens"], 256_000)
         self.assertEqual(g["reasoning"], {"effort": "high"})
         g_step2 = audit_run.make_ceiling_recovery_budget(g, provider_cap=943_718)
@@ -470,6 +479,7 @@ class AuditRunTests(unittest.TestCase):
             self.assertEqual(seen_headers[0]["content-encoding"], "gzip")
             self.assertLess(seen_headers[0]["wire_bytes"], len(big_prompt))
             self.assertEqual(seen_payloads[0]["provider"], {"order": ["google-ai-studio"], "allow_fallbacks": False})
+            self.assertEqual(seen_payloads[0]["max_tokens"], 65_536)
             self.assertNotIn("temperature", seen_payloads[0])
             self.assertEqual(res["text"], "Part1 Part2")
         finally:

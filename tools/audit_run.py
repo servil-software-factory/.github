@@ -62,6 +62,13 @@ DEFAULT_PROVIDER_ROUTING: dict[str, dict] = {
     "google/gemini-4-neon": {"order": ["google-ai-studio"], "allow_fallbacks": False},
     "~google/gemini-neon-latest": {"order": ["google-ai-studio"], "allow_fallbacks": False},
 }
+# Hard completion caps enforced by pinned OpenRouter provider endpoints when `allow_fallbacks: False`.
+# OpenRouter's `/models` `top_provider.max_completion_tokens` reflects the highest endpoint (e.g.
+# `google-vertex/global` at 943,718), whereas standard `google-ai-studio` caps at 65,536 and returns
+# HTTP 404 when `max_tokens > 65,536` is sent with `allow_fallbacks: False`.
+PINNED_PROVIDER_MAX_TOKENS: dict[str, int] = {
+    "google-ai-studio": 65_536,
+}
 THREE_FAMILIES = [
     "anthropic/claude-fable-5.2",
     "google/gemini-4-neon",
@@ -76,6 +83,20 @@ def resolve_provider_routing(model_cfg: dict) -> dict | None:
         return dict(raw) if isinstance(raw, dict) and raw else None
     default = DEFAULT_PROVIDER_ROUTING.get(str(model_cfg.get("id", "")).strip().lower())
     return dict(default) if default else None
+
+
+def resolve_pinned_provider_cap(model_cfg: dict) -> int | None:
+    """Return the strictest completion cap when `provider` pins exclusively to known capped endpoints."""
+    routing = resolve_provider_routing(model_cfg)
+    if not routing or routing.get("allow_fallbacks", True):
+        return None
+    order = routing.get("order")
+    if not isinstance(order, list) or not order:
+        return None
+    caps = [PINNED_PROVIDER_MAX_TOKENS.get(str(p).strip().lower()) for p in order]
+    if all(c is not None for c in caps):
+        return max(int(c) for c in caps if c is not None)
+    return None
 
 
 def snap_effort(requested: str, supported_efforts: list[str] | tuple[str, ...] | None) -> str:
@@ -124,6 +145,9 @@ def resolve_token_budget(
     """
     model_id = str(model_cfg["id"])
     allow_small = bool(model_cfg.get("allow_small_budget", False))
+    pinned_cap = resolve_pinned_provider_cap(model_cfg)
+    if pinned_cap is not None:
+        provider_cap = min(provider_cap, pinned_cap) if provider_cap and provider_cap > 0 else pinned_cap
     explicit_max = model_cfg.get("max_tokens")
     if explicit_max is not None:
         requested_max = int(explicit_max)
@@ -185,17 +209,21 @@ def resolve_token_budget(
         "min_output_tokens": min_output,
         "reasoning": reasoning_param,
         "reasoning_effort": effort,
+        "pinned_cap": pinned_cap,
     }
 
 
 def make_ceiling_recovery_budget(budget: dict, provider_cap: int | None = None) -> dict:
     """Compute the next step on the pre-registered recovery ladder after `finish_reason == 'length'`.
 
-    - Expands `max_tokens` up to `min(256,000, provider_cap)` when headroom remains.
+    - Expands `max_tokens` up to `min(256,000, effective_cap)` when headroom remains.
     - Steps down `reasoning.effort` (`xhigh`/`high` -> `medium` -> `low`) for effort-based
       models (`google/*`, `openai/*`), or halves `reasoning.max_tokens` (`64k` -> `32k` -> `16k`)
       for `anthropic/*`.
     """
+    pinned_cap = budget.get("pinned_cap")
+    if pinned_cap is not None:
+        provider_cap = min(provider_cap, int(pinned_cap)) if provider_cap and provider_cap > 0 else int(pinned_cap)
     max_tok = int(budget["max_tokens"])
     if provider_cap and provider_cap > max_tok:
         max_tok = min(provider_cap, max(max_tok * 2, HIGH_CAP_DEFAULT_MAX_TOKENS))
