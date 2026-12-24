@@ -1,2 +1,3 @@
-# git-bolt-pins-v2
-actions/checkout	11d5960a326750d5838078e36cf38b85af677262	tree:blake3:7d9485e174dce5ca392a6919577be18e7241d8f61075503dc10cd6360e637a7e
+# git-bolt-pins-v4
+actions/checkout	11d5960a326750d5838078e36cf38b85af677262	tree	b3:fpa8brbmvkjwme9ad4cneyz1hss43p7p21tn0fe11kb3c3k3f9z1
+dtolnay/rust-toolchain	39008827e6b4319a349e9a42dfc90579dd25f1ca	tree	b3:beae67e0gz573se6d2jdwmmzrs7cefsy3mwfm2dr3s8fskjzb9c1

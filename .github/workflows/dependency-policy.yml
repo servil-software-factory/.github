@@ -1,0 +1,83 @@
+name: dependency policy
+
+on:
+  workflow_call:
+    inputs:
+      run-controls:
+        description: "Run planted-fault self-tests if tools/dependency_policy.py is present"
+        required: false
+        type: boolean
+        default: true
+      working-directory:
+        description: "Directory containing Cargo.toml / deny.toml"
+        required: false
+        type: string
+        default: "."
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-policy:
+    name: dependency policy (cargo-deny + cargo-vet)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_DENY_VER: "0.22.0"
+      CARGO_DENY_SHA256: "98c56e6a408bfa5c3c60744b6015aaa6aa08f743fdeb88386d06fca035bb1786"
+      CARGO_VET_VER: "0.10.4"
+      CARGO_VET_SHA256: "e367f8ac156208711511274abab0c309e19ed0f11ef2bbe8a7b0294f824cb032"
+      WORKDIR: ${{ inputs.working-directory }}
+      RUN_CONTROLS: ${{ inputs.run-controls }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: stable
+
+      - name: Install SHA-256-verified cargo-deny and cargo-vet
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir -p "$HOME/.cargo/bin"
+
+          deny_asset="cargo-deny-${CARGO_DENY_VER}-x86_64-unknown-linux-musl.tar.gz"
+          curl --proto '=https' --tlsv1.2 -sSfL -o "$tmp/$deny_asset" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VER}/${deny_asset}"
+          printf '%s  %s\n' "$CARGO_DENY_SHA256" "$tmp/$deny_asset" | sha256sum -c -
+          tar -xzf "$tmp/$deny_asset" -C "$tmp" --strip-components=1 --wildcards '*/cargo-deny'
+          install -m 755 "$tmp/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
+          cargo deny --version
+
+          if [ -f "$WORKDIR/tools/dependency_policy.py" ] || [ -f "$WORKDIR/supply-chain/audits.toml" ]; then
+            vet_asset="cargo-vet-x86_64-unknown-linux-gnu.tar.xz"
+            curl --proto '=https' --tlsv1.2 -sSfL -o "$tmp/$vet_asset" \
+              "https://github.com/mozilla/cargo-vet/releases/download/v${CARGO_VET_VER}/${vet_asset}"
+            printf '%s  %s\n' "$CARGO_VET_SHA256" "$tmp/$vet_asset" | sha256sum -c -
+            tar -xJf "$tmp/$vet_asset" -C "$tmp" --strip-components=1 --wildcards '*/cargo-vet'
+            install -m 755 "$tmp/cargo-vet" "$HOME/.cargo/bin/cargo-vet"
+            cargo vet --version
+          fi
+
+      - name: Run repository dependency policy checks
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          if [ -f tools/dependency_policy.py ]; then
+            python3 tools/dependency_policy.py
+            if [ "$RUN_CONTROLS" = "true" ]; then
+              python3 tools/dependency_policy.py controls
+              if [ -f tools/test_dependency_policy.py ]; then
+                python3 -m unittest tools/test_dependency_policy.py
+              fi
+            fi
+          else
+            cargo deny check
+            if [ -f supply-chain/audits.toml ]; then
+              cargo vet --locked
+            fi
+          fi

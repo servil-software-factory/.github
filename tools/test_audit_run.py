@@ -407,6 +407,75 @@ class AuditRunTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_provider_routing_gzip_and_effort_snapping(self):
+        import gzip
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+
+        # 1. Gemini Neon defaults strictly to google-ai-studio; explicit {} opts out; effort snaps cleanly.
+        self.assertEqual(
+            audit_run.resolve_provider_routing({"id": "google/gemini-4-neon"}),
+            {"order": ["google-ai-studio"], "allow_fallbacks": False},
+        )
+        self.assertIsNone(audit_run.resolve_provider_routing({"id": "google/gemini-4-neon", "provider": {}}))
+        self.assertIsNone(audit_run.resolve_provider_routing({"id": "openai/gpt-6.3-astra"}))
+        self.assertEqual(audit_run.snap_effort("xhigh", ["low", "medium", "high"]), "high")
+        self.assertEqual(audit_run.snap_effort("low", ["medium", "high"]), "medium")
+        b = audit_run.resolve_token_budget(
+            {"id": "openai/gpt-6.3-astra", "reasoning_effort": "xhigh"},
+            supported_efforts=["low", "medium", "high"],
+        )
+        self.assertEqual(b["reasoning"], {"effort": "high"})
+
+        # 2. Live HTTP check: >= 4 KiB prompt is gzip-compressed, carries provider routing, and handles list delta content.
+        seen_headers: list[dict] = []
+        seen_payloads: list[dict] = []
+
+        class MockGzip(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length)
+                ce = (self.headers.get("Content-Encoding") or "").lower()
+                seen_headers.append({"content-encoding": ce, "wire_bytes": len(raw)})
+                if ce == "gzip":
+                    raw = gzip.decompress(raw)
+                seen_payloads.append(json.loads(raw.decode("utf-8")))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                chunk = {
+                    "id": "gz-1",
+                    "choices": [{"delta": {"content": [{"type": "text", "text": "Part1 "}, {"type": "text", "text": "Part2"}]}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 1200, "completion_tokens": 50, "cost": 0.01},
+                }
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode("utf-8"))
+
+        srv = HTTPServer(("127.0.0.1", 0), MockGzip)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            big_prompt = "review this repeated code block\n" * 400
+            res = audit_run.stream_openrouter(
+                f"http://127.0.0.1:{port}/v1/chat/completions",
+                "sk-or-v1-test-dummy",
+                {"id": "google/gemini-4-neon", "reasoning_effort": "high"},
+                big_prompt,
+                timeout_s=15,
+                supported_params={"max_tokens", "reasoning"},
+            )
+            self.assertEqual(seen_headers[0]["content-encoding"], "gzip")
+            self.assertLess(seen_headers[0]["wire_bytes"], len(big_prompt))
+            self.assertEqual(seen_payloads[0]["provider"], {"order": ["google-ai-studio"], "allow_fallbacks": False})
+            self.assertNotIn("temperature", seen_payloads[0])
+            self.assertEqual(res["text"], "Part1 Part2")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

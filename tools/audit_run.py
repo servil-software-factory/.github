@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import datetime as dt
+import gzip
 import hashlib
 import json
 import os
@@ -53,11 +54,47 @@ MIN_REASONING_BUDGET = 16_384
 MAX_RECOMMENDED_PARTITION_BYTES = 120_000
 MAX_RECOVERY_ATTEMPTS = 2
 DEFAULT_TIMEOUT_SECONDS = 900
+GZIP_MIN_BYTES = 4096
+EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+# Default OpenRouter provider routing overrides (matching ops/pi/pi-openrouter-neon-setup.sh):
+# pin Gemini Neon strictly to google-ai-studio rather than silently falling back to google-vertex/global.
+DEFAULT_PROVIDER_ROUTING: dict[str, dict] = {
+    "google/gemini-4-neon": {"order": ["google-ai-studio"], "allow_fallbacks": False},
+    "~google/gemini-neon-latest": {"order": ["google-ai-studio"], "allow_fallbacks": False},
+}
 THREE_FAMILIES = [
     "anthropic/claude-fable-5.2",
     "google/gemini-4-neon",
     "openai/gpt-6.3-astra",
 ]
+
+
+def resolve_provider_routing(model_cfg: dict) -> dict | None:
+    """Resolve OpenRouter `provider` routing preference (explicit model_cfg['provider'] wins; {} disables)."""
+    if "provider" in model_cfg:
+        raw = model_cfg["provider"]
+        return dict(raw) if isinstance(raw, dict) and raw else None
+    default = DEFAULT_PROVIDER_ROUTING.get(str(model_cfg.get("id", "")).strip().lower())
+    return dict(default) if default else None
+
+
+def snap_effort(requested: str, supported_efforts: list[str] | tuple[str, ...] | None) -> str:
+    """Snap `requested` reasoning effort to the nearest supported effort in EFFORT_ORDER."""
+    if not supported_efforts:
+        return requested
+    supported = [str(e).lower() for e in supported_efforts]
+    req = requested.lower()
+    if req in supported:
+        return req
+    if req in EFFORT_ORDER:
+        req_idx = EFFORT_ORDER.index(req)
+        lower = [e for e in EFFORT_ORDER[:req_idx] if e in supported]
+        if lower:
+            return lower[-1]
+        higher = [e for e in EFFORT_ORDER[req_idx + 1 :] if e in supported]
+        if higher:
+            return higher[0]
+    return supported[0]
 
 
 def supports_explicit_reasoning_cap(model_id: str) -> bool:
@@ -70,7 +107,11 @@ def supports_explicit_reasoning_cap(model_id: str) -> bool:
     return model_id.lower().startswith("anthropic/")
 
 
-def resolve_token_budget(model_cfg: dict, provider_cap: int | None = None) -> dict:
+def resolve_token_budget(
+    model_cfg: dict,
+    provider_cap: int | None = None,
+    supported_efforts: list[str] | tuple[str, ...] | None = None,
+) -> dict:
     """Resolve safe completion & reasoning token budgets so reasoning cannot hit `finish=length`.
 
     - Never omits `max_tokens` (avoids OpenRouter's silent 65,536-token default ceiling).
@@ -94,7 +135,7 @@ def resolve_token_budget(model_cfg: dict, provider_cap: int | None = None) -> di
     else:
         requested_max = DEFAULT_MAX_TOKENS
     min_output = int(model_cfg.get("min_output_tokens") or DEFAULT_MIN_OUTPUT_TOKENS)
-    effort = str(model_cfg.get("reasoning_effort", "high"))
+    effort = snap_effort(str(model_cfg.get("reasoning_effort", "high")), supported_efforts)
 
     if requested_max < MIN_SAFE_MAX_TOKENS and not allow_small:
         raise ValueError(
@@ -185,9 +226,12 @@ def fetch_provider_model_caps(api_url: str) -> dict[str, dict]:
             if not mid:
                 continue
             tp = row.get("top_provider") or {}
+            reasoning_meta = row.get("reasoning") if isinstance(row.get("reasoning"), dict) else {}
+            efforts = reasoning_meta.get("supported_efforts")
             out[mid] = {
                 "max_completion_tokens": tp.get("max_completion_tokens"),
                 "supported_parameters": set(row.get("supported_parameters") or []),
+                "supported_efforts": list(efforts) if isinstance(efforts, list) and efforts else None,
             }
         return out
     except Exception:
@@ -426,6 +470,21 @@ def resolve_openrouter_key() -> str:
     raise RuntimeError("OPENROUTER_API_KEY not set and no local OpenRouter key file found")
 
 
+def _extract_delta_text(delta: dict) -> str:
+    content = delta.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        return "".join(parts)
+    return ""
+
+
 def stream_openrouter(
     api_url: str,
     api_key: str,
@@ -434,6 +493,7 @@ def stream_openrouter(
     timeout_s: int = DEFAULT_TIMEOUT_SECONDS,
     budget: dict | None = None,
     supported_params: set[str] | None = None,
+    gzip_request: bool = True,
 ) -> dict:
     resolved = budget or resolve_token_budget(model_cfg)
     payload: dict = {
@@ -445,11 +505,18 @@ def stream_openrouter(
     }
     if supported_params is None or "temperature" in supported_params:
         payload["temperature"] = model_cfg.get("temperature", 0.2)
-    req = urllib.request.Request(
-        api_url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-    )
+    provider = resolve_provider_routing(model_cfg)
+    if provider is not None:
+        payload["provider"] = provider
+    raw_body = json.dumps(payload).encode("utf-8")
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    body_bytes = raw_body
+    if gzip_request and len(raw_body) >= GZIP_MIN_BYTES:
+        compressed = gzip.compress(raw_body, compresslevel=6)
+        if len(compressed) < len(raw_body):
+            body_bytes = compressed
+            headers["Content-Encoding"] = "gzip"
+    req = urllib.request.Request(api_url, data=body_bytes, headers=headers)
     started_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     t0 = time.monotonic()
     chunks: list[str] = []
@@ -475,9 +542,9 @@ def stream_openrouter(
             for ch in obj.get("choices") or []:
                 if ch.get("finish_reason"):
                     finish_reason = str(ch["finish_reason"])
-                delta = (ch.get("delta") or {}).get("content")
-                if delta:
-                    chunks.append(delta)
+                delta_text = _extract_delta_text(ch.get("delta") or {})
+                if delta_text:
+                    chunks.append(delta_text)
     elapsed = round(time.monotonic() - t0, 2)
     finished_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     text = "".join(chunks)
@@ -511,7 +578,8 @@ def _run_model_partitions(
 ) -> list[dict]:
     pmeta = provider_meta.get(m["id"]) or {}
     provider_cap = pmeta.get("max_completion_tokens")
-    base_budget = resolve_token_budget(m, provider_cap=provider_cap)
+    supported_efforts = pmeta.get("supported_efforts")
+    base_budget = resolve_token_budget(m, provider_cap=provider_cap, supported_efforts=supported_efforts)
     supported_params = pmeta.get("supported_parameters") or None
     model_runs: list[dict] = []
 
@@ -717,6 +785,9 @@ def run_ask(
     reasoning_max_tokens: int | None = None,
     allow_small_budget: bool = False,
     temperature: float | None = None,
+    provider_order: list[str] | None = None,
+    allow_fallbacks: bool | None = None,
+    gzip_request: bool = True,
     out_dir: Path | None = None,
     api_url: str = DEFAULT_API_URL,
     timeout_s: int = DEFAULT_TIMEOUT_SECONDS,
@@ -741,6 +812,11 @@ def run_ask(
             cfg["reasoning_max_tokens"] = reasoning_max_tokens
         if temperature is not None:
             cfg["temperature"] = temperature
+        if provider_order is not None:
+            prov: dict = {"order": list(provider_order)}
+            if allow_fallbacks is not None:
+                prov["allow_fallbacks"] = allow_fallbacks
+            cfg["provider"] = prov
         resolve_token_budget(cfg)
         cfgs[m] = cfg
 
@@ -754,13 +830,21 @@ def run_ask(
         pmeta = provider_meta.get(model_id) or {}
         provider_cap = pmeta.get("max_completion_tokens")
         supported_params = pmeta.get("supported_parameters") or None
-        cur_budget = resolve_token_budget(cfg, provider_cap=provider_cap)
+        supported_efforts = pmeta.get("supported_efforts")
+        cur_budget = resolve_token_budget(cfg, provider_cap=provider_cap, supported_efforts=supported_efforts)
         attempts: list[dict] = []
         text = ""
         res: dict = {}
         for attempt in range(1, MAX_RECOVERY_ATTEMPTS + 2):
             res = stream_openrouter(
-                api_url, api_key, cfg, prompt_text, timeout_s=timeout_s, budget=cur_budget, supported_params=supported_params
+                api_url,
+                api_key,
+                cfg,
+                prompt_text,
+                timeout_s=timeout_s,
+                budget=cur_budget,
+                supported_params=supported_params,
+                gzip_request=gzip_request,
             )
             text = res.pop("text")
             attempts.append({"attempt": attempt, **res, "output_chars": len(text)})
@@ -832,6 +916,9 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--reasoning-max-tokens", type=int, default=None)
     a.add_argument("--allow-small-budget", action="store_true")
     a.add_argument("--temperature", type=float, default=None)
+    a.add_argument("--provider-order", default=None, help="Comma-separated OpenRouter provider order override (e.g. google-ai-studio)")
+    a.add_argument("--allow-fallbacks", action=argparse.BooleanOptionalAction, default=None)
+    a.add_argument("--no-gzip", action="store_true", help="Disable Content-Encoding: gzip compression on >= 4 KiB POST bodies")
     a.add_argument("--prompt-file", type=Path, default=None, help="Read prompt from file (default: stdin)")
     a.add_argument("--out-dir", type=Path, default=None, help="Write per-model .md + runs.json here (required for >1 model)")
     a.add_argument("--api-url", default=DEFAULT_API_URL)
@@ -853,6 +940,7 @@ def main(argv: list[str] | None = None) -> int:
                 if m not in models:
                     models.append(m)
         prompt_text = args.prompt_file.read_text(encoding="utf-8") if args.prompt_file else sys.stdin.read()
+        provider_order = [s.strip() for s in args.provider_order.split(",") if s.strip()] if args.provider_order else None
         recs = run_ask(
             models,
             prompt_text,
@@ -861,6 +949,9 @@ def main(argv: list[str] | None = None) -> int:
             reasoning_max_tokens=args.reasoning_max_tokens,
             allow_small_budget=args.allow_small_budget,
             temperature=args.temperature,
+            provider_order=provider_order,
+            allow_fallbacks=args.allow_fallbacks,
+            gzip_request=not args.no_gzip,
             out_dir=args.out_dir,
             api_url=args.api_url,
             timeout_s=args.timeout,
