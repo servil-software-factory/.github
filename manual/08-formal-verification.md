@@ -14,7 +14,7 @@ We test a specification by handing it, with nothing else, to a fresh reader and 
 
 If you translate a function line by line into a proof language, you can prove that the function agrees with itself. Its bugs will agree, too.
 
-So we derive the specification from the published algorithm or from first principles, and check it against test vectors from a second implementation. For [BLAKE3-Servil](https://github.com/servil-software-factory/BLAKE3), the specification is written in Lean. We assemble the hand-written kernels, and the Z3 solver compares the resulting machine instructions with it — checking that the hash is right, that every read and write stays inside the caller's buffers, and that no branch or memory address depends on secret input.
+So we derive the specification from the published algorithm or from first principles, and check it against frozen golden test vectors (KATs) derived from the specification — never by maintaining a second "oracle" implementation in the codebase just to cross-check outputs (see [Chapter 4](04-causal-testing.md#dont-verify-cryptography-by-comparing-two-implementations)). For [BLAKE3-Servil](https://github.com/servil-software-factory/BLAKE3), the specification is written in Lean. We assemble the hand-written kernels, and the Z3 solver compares the resulting machine instructions with it — checking that the hash is right, that every read and write stays inside the caller's buffers, and that no branch or memory address depends on secret input.
 
 ## Go to the edges
 

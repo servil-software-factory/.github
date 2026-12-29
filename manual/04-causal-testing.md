@@ -99,6 +99,20 @@ A slow suite is one people avoid running. If several new tests cover the same gr
 
 Keep regression tests for old bugs even though they are green every day. Being green is their job. To see whether one still works, bring back the bug it guards against.
 
+## Don't verify cryptography by comparing two implementations
+
+For ordinary software, keeping a simple "reference" or "oracle" implementation around to cross-check a fast implementation can feel reassuring. For cryptographic code, we do **not** do this.
+
+Cryptographic correctness is mathematical correctness against the specification — not agreement with some other program's output. If a second implementation lives in the codebase alongside the production one, both can share the same misreading of the specification and agree cleanly while silently harming users. Meanwhile, carrying a second full implementation imposes permanent complexity on code, audits, and maintenance.
+
+Verify every cryptographic engine directly against:
+
+- **The mathematical specification** (via [formal proofs](08-formal-verification.md) where practical);
+- **Frozen golden test vectors (KATs)** derived from the specification; and
+- **Causal planted-fault tests** proving that breaking the engine breaks the checks.
+
+When two distinct engines legitimately exist for different resource contracts (for example, a wide-SIMD host engine and a zero-heap embedded engine, or an AVX-512 kernel and a NEON kernel), each is verified independently against the specification and KATs — never kept alive as a differential oracle for the other.
+
 ## Where it fits
 
 Use causal testing alongside [proofs](08-formal-verification.md), [schedule checking](https://github.com/awslabs/shuttle), and guard pages, which catch the rare bugs that tests seldom meet. It replaced automated mutation testing in our shop, and the [decision log](../guides/decisions.md) has the numbers.
