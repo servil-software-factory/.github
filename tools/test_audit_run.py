@@ -528,6 +528,7 @@ class AuditRunTests(unittest.TestCase):
             self.assertIn("manual/02-contracts-and-caller-obligations.md", rendered)
             self.assertIn("manual/03-crash-only.md", rendered)
             self.assertIn("manual/08-formal-verification.md", rendered)
+            self.assertIn("manual/09-operating-ai-agents.md", rendered)
             self.assertIn("adjust_thruster_angle()", rendered)
             self.assertIn("hello world", rendered)
             self.assertLess(rendered.index("manual/01-philosophy.md"), rendered.index("hello world"))
