@@ -81,5 +81,6 @@ Decide who a document is for, and write to that person. These chapters are for p
 - [Chapter 6: Compiler checks and lints](06-compiler-checks-and-lints.md) — what should break a build
 - [Chapter 7: Pre-registered audits](07-preregistered-audits.md) — publishing the question before the answer
 - [Chapter 8: Formal verification](08-formal-verification.md) — proofs, and the specifications they lean on
+- [Chapter 9: Operating AI coding agents](09-operating-ai-agents.md) — event-based concurrency, harness plugins, context discipline, and authority boundaries
 
 The [organization profile](../profile/README.md) describes the projects themselves.
