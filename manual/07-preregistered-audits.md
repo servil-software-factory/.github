@@ -10,6 +10,42 @@ We post the plan's permanent link publicly and send a copy to an outside archive
 
 Every audit uses models from at least two independent families. Models trained by different companies on different recipes tend to have different blind spots. One may dwell on pointer rules while another worries about what the operating system will do. We divide the code into small partitions, so that each gets close attention.
 
+## Scoping audits around formal verification
+
+When the commit under audit already passes machine-checked proofs (see [Chapter 8: Formal verification](08-formal-verification.md)), tell the auditors the exact **Trusted Computing Base (TCB)** boundary up front. Without that boundary, an auditor spends much of its budget re-tracing arithmetic inside proved kernels or reading tactic scripts instead of hunting for bugs in the code that can actually fail.
+
+Draw three sharp lines in both your partition layout and your audit prompt:
+
+1. **Out of scope — skip completely (do not include in partitions).**
+   - Whether the verifiers were actually executed on this exact commit and returned `true` (assume yes).
+   - Bugs in widely used, standard, open-source verifier engines themselves (for example, the Lean 4 kernel / `leanchecker` or the Z3 solver).
+   - **Proof bodies and tactic scripts** (the internal steps proving a theorem). Once the verifier accepts a theorem, reading its proof script finds no bugs in the shipped program.
+2. **In scope inside the verified area — *our* TCB only.**
+   - **Specifications and ultimate theorem statements.** Does the proved theorem actually state the real contract, with no vacuous hypotheses, mismatched constants, or subtle definition drift?
+   - **Open assumptions, axioms, and opaque cuts.** Every unproven boundary the top-level guarantee depends on.
+   - **Our custom verifier glue and models.** Instruction-set semantics, extractors, symbolic-execution harnesses, and FFI/ABI/CFI wrappers written by our team rather than by the verifier maintainers.
+3. **In scope outside the verified area — the primary target.**
+   - Everything the proofs do not cover: concurrency and threading, runtime CPU or OS feature detection, build scripts, platform `cfg` gates, `unsafe` glue, and public-contract edge cases.
+
+### Reusable prompt block
+
+Drop this block into your audit prompt template (filling in the bracketed paths for your repository) and omit proof-body files from the assembled partitions:
+
+```text
+## Formal-verification scope (Trusted Computing Base)
+
+All machine-checked formal verification checks ([e.g., Lean 4 `leanchecker-paranoid`, Z3 kernel equivalence, and CI proof-completeness gates]) have ALREADY been run on this exact commit and returned true.
+
+OUT OF SCOPE — do not spend time on these:
+- Verifying whether the verifiers were run or returned true (assume they did).
+- Bugs in widely used, standard, open-source verifier engines themselves (such as the Lean 4 kernel or Z3).
+- Reading proof bodies / tactic scripts or re-deriving arithmetic already discharged by an accepted theorem.
+
+IN SCOPE — concentrate 100% of your review here:
+1. Our verification TCB: inspect the top-level specifications, ultimate theorem statements, open assumptions / opaque boundaries ([e.g., `docs/verification-scorecard.md`, `Guarantee.lean`]), and our custom extraction / ISA-model glue ([e.g., `tools/verify/*.py`]) for vacuous hypotheses, spec-vs-contract mismatches, missing side conditions, or modeling bugs.
+2. Unverified surfaces: hunt aggressively for bugs in everything outside the proof boundary ([e.g., concurrency/threading, runtime CPU/OS feature detection, FFI/ABI/CFI boundaries, `build.rs`, platform `cfg` gates, and public-contract edge cases]).
+```
+
 ## Run it, and repair what it finds
 
 A small program, [`audit_run.py`](../tools/audit_run.py), checks each prompt against its published digest before sending it. It saves the reply word for word, along with the time, tokens, and cost. A run that fails or is cut short is kept and counted too.
