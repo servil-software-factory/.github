@@ -26,6 +26,8 @@ Read your own diff as an inventory, and make each item account for itself. When 
 
 **Tripwire words: "best effort" and "fallback".** Whenever you, a colleague, or an auditor hear yourself saying *"best effort"* or *"fallback"*, pause and re-read this section and [Chapter 2: Contracts, modes, and shifting obligation to callers](02-contracts-and-caller-obligations.md). Either do the thing in the one and only best way, fail-stop cleanly, or delete the mechanism.
 
+**Tripwire habit: implementing a lexer or parser.** Whenever you find yourself writing a hand-rolled lexer, comment stripper, brace counter, symbol demangler, or text/AST scraper for Rust, Lean, C, assembly, or tool output, stop and reconsider. Custom parsers silently grow into brittle weed-gardens and inflate the unverified codebase. Ask the real compiler, proof kernel, or tool for structured output (`rustc`, `rustdoc --output-format json`, `clippy`, `llvm-readobj --demangle --elf-output-style=JSON`, `lean`/`leanexport`), or reshape the source code itself — for example, factor out a small standalone module that the compiler checks directly — so no custom parser is needed at all.
+
 Anchor every retention decision to the project's explicit public Contract (see [Chapter 2](02-contracts-and-caller-obligations.md#where-users-and-engineers-find-the-contract)). Internal helpers, caches, and internal unit tests serve today's implementation and remain free to simplify or delete whenever a cleaner design wins.
 
 Rely on your eye, too. Code that looks beautiful to a fresh reader is usually code that has been understood.
