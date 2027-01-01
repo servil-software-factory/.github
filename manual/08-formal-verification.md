@@ -38,6 +38,13 @@ The [BLAKE3 quality manual](https://github.com/servil-software-factory/BLAKE3/bl
 
 Our kernel proofs cover the assembly, for the input shapes they state. The Rust around the kernels is held to account by types, tests, and [audits](07-preregistered-audits.md). Beneath everything sit the compiler and the hardware, which we rely on just as you do.
 
-A proof makes the list of things you must rely on shorter. Write down what remains on the list, and put it where your readers will find it.
+A proof makes the list of things you must rely on shorter. Judge every verification mechanism on four axes:
+
+1. **Cognitive simplicity:** how many sentences, concepts, and names must a reader learn to understand the guarantee they are getting?
+2. **Coverage:** how many seams, gaps, and limitations remain unverified?
+3. **Size of what remains unverified:** delete custom glue and hand-rolled lexers/parsers (see [Chapter 1](01-philosophy.md#delete-first)) instead of piling bespoke scripts onto the checker. We do not have to hold the implementation fixed — reshaping Rust or assembly code (without meaningful speed loss) to eliminate custom verification glue is often the cleanest win.
+4. **Assurance of the checker itself:** prefer mainline proof kernels and small independent checkers (such as Lean 4, `leanchecker-paranoid`, HOL Light, or Isabelle) over large bespoke scripts we just wrote — and wherever a piece of verification automation can itself be proved correct inside the kernel, proving it removes it from what readers must rely on.
+
+Write down what remains on the list, and put it where your readers will find it.
 
 *Back to [Chapter 1: How we build software](01-philosophy.md) · [Organization profile](../profile/README.md)*
