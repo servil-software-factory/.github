@@ -369,6 +369,7 @@ def assemble_partition_prompt(manifest: dict, manifest_dir: Path, repo: Path, pa
         .replace("{{CANDIDATE_COMMIT}}", head)
         .replace("{{CANDIDATE_BOLT_ID}}", str(manifest["candidate_bolt_id"]))
         .replace("{{PARTITION_NAME}}", str(part["name"]))
+        .replace("{{PARTITION_FOCUS}}", str(part.get("focus") or ""))
     )
     if "{{MANUAL}}" in rendered:
         rendered = rendered.replace("{{MANUAL}}", load_ssf_manual())

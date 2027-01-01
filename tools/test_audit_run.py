@@ -561,6 +561,44 @@ class AuditRunTests(unittest.TestCase):
             self.assertEqual(rendered.count("===== MANUAL: manual/01-philosophy.md"), 1)
             self.assertEqual(rendered.count("===== FILE: README.md"), 1)
 
+    def test_assemble_partition_prompt_handles_security_audit_playbook(self):
+        import subprocess
+        import tempfile
+        playbook = Path(__file__).resolve().parent.parent / "manual" / "security-audit-prompt.md"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "t@example.invalid"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "T"], cwd=root, check=True)
+            (root / "README.md").write_text("hello security audit\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-q", "--no-verify", "-m", "init"], cwd=root, check=True)
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+            manifest = {
+                "release": "sec-test",
+                "project": "demo-crate",
+                "repository": "servil-software-factory/demo-crate",
+                "candidate_commit": head,
+                "candidate_bolt_id": "b3:" + "0" * 52,
+            }
+            part = {
+                "name": "p1-core",
+                "focus": "Public API and FFI boundary",
+                "template": str(playbook),
+                "mode": "git-files",
+                "paths": ["README.md"],
+            }
+            rendered = audit_run.assemble_partition_prompt(manifest, root, root, part).decode("utf-8")
+            self.assertNotIn("# Security and Correctness Audit Playbook", rendered)
+            self.assertNotIn("{{PROJECT}}", rendered)
+            self.assertNotIn("{{PARTITION_FOCUS}}", rendered)
+            self.assertNotIn("{{MANUAL}}", rendered)
+            self.assertNotIn("{{CONTEXT}}", rendered)
+            self.assertIn("Public API and FFI boundary", rendered)
+            self.assertIn("manual/03-crash-only.md", rendered)
+            self.assertIn("memory-forensics theater", rendered)
+            self.assertLess(rendered.index("manual/03-crash-only.md"), rendered.index("hello security audit"))
+
 
 if __name__ == "__main__":
     unittest.main()

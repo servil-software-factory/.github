@@ -8,7 +8,7 @@ The plan is a file called `PREREGISTRATION.md`, committed and pushed before we s
 
 We post the plan's permanent link publicly and send a copy to an outside archive, such as the Internet Archive. The date then rests on somebody else's clock.
 
-Every audit uses models from at least two independent families. Models trained by different companies on different recipes tend to have different blind spots. One may dwell on pointer rules while another worries about what the operating system will do. We divide the code into small partitions, so that each gets close attention.
+Every audit uses models from at least two independent families. Models trained by different companies on different recipes tend to have different blind spots. One may dwell on pointer rules while another worries about what the operating system will do. We divide the code into small partitions, so that each gets close attention. The canonical [security and correctness audit prompt](security-audit-prompt.md) bundles this manual ahead of each partition so reviewers evaluate against our explicit policies — including [Chapter 3's](03-crash-only.md) crash-only and OS-isolation rules rather than requesting source-level secret-scrubbing loops.
 
 ## Run it, and repair what it finds
 
